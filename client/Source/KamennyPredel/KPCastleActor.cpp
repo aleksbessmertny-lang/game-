@@ -25,6 +25,9 @@
 #include "TimerManager.h"
 #include "UnrealClient.h"
 #include "Widgets/Layout/SBorder.h"
+#include "Components/InputComponent.h"
+#include "InputCoreTypes.h"
+#include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
@@ -113,7 +116,13 @@ UStaticMeshComponent* AKPCastleActor::Part(UStaticMesh* Mesh, const FVector& Bot
 	{
 		C->SetMaterial(0, M);
 	}
+	C->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	C->SetCollisionResponseToAllChannels(ECR_Block);
 	C->RegisterComponent();
+	if (!PartOwnerId.IsEmpty())
+	{
+		PartOwners.Add(C, PartOwnerId);
+	}
 	return C;
 }
 
@@ -156,8 +165,19 @@ void AKPCastleActor::Scaffold(float X, float Y, float Half, float H)
 	}
 }
 
+void AKPCastleActor::SelectionFrame(float X, float Y, float Half)
+{
+	// Золотая рамка вокруг выбранной постройки.
+	for (int32 s = -1; s <= 1; s += 2)
+	{
+		Box(X + s * Half, Y, 6, 14, Half * 2 + 14, 10, TEXT("gold"));
+		Box(X, Y + s * Half, 6, Half * 2 + 14, 14, 10, TEXT("gold"));
+	}
+}
+
 void AKPCastleActor::BuildOne(const FKPBuilding& B)
 {
+	PartOwnerId = B.Id;
 	const FVector C = CellCenter(B.X, B.Y);
 	const float X = C.X, Y = C.Y;
 	const float K = LevelScale(B.Level);
@@ -216,6 +236,11 @@ void AKPCastleActor::BuildOne(const FKPBuilding& B)
 	{
 		Scaffold(X, Y, CellSize / 2 - 14, Top + 60);
 	}
+	if (B.Id == SelectedId)
+	{
+		SelectionFrame(X, Y, CellSize / 2 - 10);
+	}
+	PartOwnerId.Reset();
 }
 
 void AKPCastleActor::BuildWalls(int32 WallLevel, int32 GateLevel, bool bWallUp, bool bGateUp)
@@ -225,6 +250,13 @@ void AKPCastleActor::BuildWalls(int32 WallLevel, int32 GateLevel, bool bWallUp, 
 	const float WallH = 340 * LevelScale(WallLevel);
 	const float Gap = 500;
 	const float Seg = Half - Gap / 2;
+	FString WallId, GateId;
+	for (const FKPBuilding& B : Buildings)
+	{
+		if (B.Type == TEXT("wall")) { WallId = B.Id; }
+		if (B.Type == TEXT("gate")) { GateId = B.Id; }
+	}
+	PartOwnerId = WallId;
 
 	Box(-Half, 0, 0, WallT, Half * 2, WallH, TEXT("stone"));
 	Box(0, -Half, 0, Half * 2, WallT, WallH, TEXT("stone"));
@@ -245,6 +277,11 @@ void AKPCastleActor::BuildWalls(int32 WallLevel, int32 GateLevel, bool bWallUp, 
 		}
 	}
 
+	if (WallId == SelectedId && !WallId.IsEmpty())
+	{
+		SelectionFrame(0, 0, Half + 90);
+	}
+	PartOwnerId = GateId;
 	const float GateH = 340 * LevelScale(GateLevel);
 	for (int32 s = -1; s <= 1; s += 2)
 	{
@@ -256,6 +293,11 @@ void AKPCastleActor::BuildWalls(int32 WallLevel, int32 GateLevel, bool bWallUp, 
 	{
 		Scaffold(Half + 120, 0, 240, GateH + 200);
 	}
+	if (GateId == SelectedId && !GateId.IsEmpty())
+	{
+		SelectionFrame(Half + 20, 0, 400);
+	}
+	PartOwnerId.Reset();
 	// Уровни стены и ворот — кубики перед воротами, слева и справа.
 	for (int32 i = 0; i < FMath::Clamp(WallLevel, 1, 10); ++i)
 	{
@@ -282,6 +324,7 @@ void AKPCastleActor::Rebuild()
 	{
 		C->DestroyComponent();
 	}
+	PartOwners.Reset();
 
 	int32 WallLevel = 1, GateLevel = 1;
 	bool bWallUp = false, bGateUp = false;
@@ -312,6 +355,14 @@ void AKPCastleActor::BeginPlay()
 			PC->SetViewTarget(*Cam);
 		}
 		PC->bShowMouseCursor = true;
+		FInputModeGameAndUI Mode;
+		Mode.SetHideCursorDuringCapture(false);
+		PC->SetInputMode(Mode);
+		EnableInput(PC);
+		if (InputComponent)
+		{
+			InputComponent->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &AKPCastleActor::OnClick);
+		}
 	}
 
 	// Надпись в левом верхнем углу.
@@ -329,6 +380,61 @@ void AKPCastleActor::BeginPlay()
 					.Font(FCoreStyle::GetDefaultFontStyle("Bold", 15))
 					.ColorAndOpacity(FLinearColor(1.f, 0.96f, 0.86f))
 				]
+			]
+			+ SVerticalBox::Slot().FillHeight(1.f)
+			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left).Padding(24)
+			[
+				SNew(SBorder)
+				.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+				.BorderBackgroundColor(FLinearColor(0.02f, 0.02f, 0.02f, 0.6f))
+				.Padding(16)
+				[
+					SNew(SVerticalBox)
+					+ SVerticalBox::Slot().AutoHeight()
+					[
+						SAssignNew(PanelText, STextBlock)
+						.Font(FCoreStyle::GetDefaultFontStyle("Bold", 15))
+						.ColorAndOpacity(FLinearColor(1.f, 0.96f, 0.86f))
+					]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
+					[
+						SAssignNew(NoticeText, STextBlock)
+						.Font(FCoreStyle::GetDefaultFontStyle("Regular", 14))
+						.ColorAndOpacity(FLinearColor(1.f, 0.55f, 0.35f))
+					]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0, 12, 0, 0)
+					[
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot().AutoWidth()
+						[
+							SAssignNew(UpgradeButton, SButton)
+							.ContentPadding(FMargin(18, 8))
+							.OnClicked_Lambda([Weak = TWeakObjectPtr<AKPCastleActor>(this)]()
+							{
+								if (Weak.IsValid() && !Weak->SelectedId.IsEmpty()) { Weak->SendOrder(TEXT("upgrade"), Weak->SelectedId); }
+								return FReply::Handled();
+							})
+							[
+								SNew(STextBlock).Text(FText::FromString(TEXT("Улучшить")))
+								.Font(FCoreStyle::GetDefaultFontStyle("Bold", 15))
+							]
+						]
+						+ SHorizontalBox::Slot().AutoWidth().Padding(12, 0, 0, 0)
+						[
+							SNew(SButton)
+							.ContentPadding(FMargin(18, 8))
+							.OnClicked_Lambda([Weak = TWeakObjectPtr<AKPCastleActor>(this)]()
+							{
+								if (Weak.IsValid()) { Weak->SendOrder(TEXT("collect"), FString()); }
+								return FReply::Handled();
+							})
+							[
+								SNew(STextBlock).Text(FText::FromString(TEXT("Собрать всё")))
+								.Font(FCoreStyle::GetDefaultFontStyle("Bold", 15))
+							]
+						]
+					]
+				]
 			];
 		GEngine->GameViewport->AddViewportWidgetContent(StatusRoot.ToSharedRef());
 	}
@@ -343,6 +449,28 @@ void AKPCastleActor::BeginPlay()
 			FScreenshotRequest::RequestScreenshot(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("kp_live.png")), true, false);
 		}), ShotEvery, true);
 	}
+
+	// Для проверки без человека: -KPTestSelect=1,1 через 6 с «щёлкает» по клетке, ещё через 3 с жмёт «Улучшить».
+	FString TestCell;
+	if (FParse::Value(FCommandLine::Get(), TEXT("KPTestSelect="), TestCell))
+	{
+		FString SX, SY;
+		TestCell.Split(TEXT(","), &SX, &SY);
+		const FVector Target = GetActorTransform().TransformPosition(CellCenter(FCString::Atoi(*SX), FCString::Atoi(*SY)) + FVector(0, 0, 60));
+		TWeakObjectPtr<AKPCastleActor> Weak(this);
+		FTimerHandle T1, T2;
+		GetWorldTimerManager().SetTimer(T1, FTimerDelegate::CreateLambda([Weak, Target]()
+		{
+			APlayerController* PC = Weak.IsValid() ? Weak->GetWorld()->GetFirstPlayerController() : nullptr;
+			FVector2D Screen;
+			if (PC && PC->ProjectWorldLocationToScreen(Target, Screen)) { Weak->SelectAtScreen(Screen); }
+		}), 6.f, false);
+		GetWorldTimerManager().SetTimer(T2, FTimerDelegate::CreateLambda([Weak]()
+		{
+			if (Weak.IsValid() && !Weak->SelectedId.IsEmpty()) { Weak->SendOrder(TEXT("upgrade"), Weak->SelectedId); }
+		}), 9.f, false);
+	}
+	RefreshPanel();
 
 	ServerUrl = TEXT("http://127.0.0.1:8080");
 	GConfig->GetString(TEXT("KamennyPredel"), TEXT("ServerUrl"), ServerUrl, GGameIni);
@@ -362,6 +490,9 @@ void AKPCastleActor::EndPlay(const EEndPlayReason::Type Reason)
 	}
 	StatusRoot.Reset();
 	StatusText.Reset();
+	PanelText.Reset();
+	NoticeText.Reset();
+	UpgradeButton.Reset();
 	Super::EndPlay(Reason);
 }
 
@@ -531,6 +662,9 @@ void AKPCastleActor::ApplyCastle(const TSharedPtr<FJsonObject>& Castle)
 		}
 	}
 
+	const TSharedPtr<FJsonObject>* NamesObj = nullptr;
+	if (Castle->TryGetObjectField(TEXT("resourceNames"), NamesObj)) { ResourceNames = *NamesObj; }
+
 	TArray<FKPBuilding> Next;
 	FString Signature;
 	const TArray<TSharedPtr<FJsonValue>>* List = nullptr;
@@ -549,18 +683,44 @@ void AKPCastleActor::ApplyCastle(const TSharedPtr<FJsonObject>& Castle)
 			(*O)->TryGetNumberField(TEXT("y"), Y);
 			B.Level = (int32)Level; B.X = (int32)X; B.Y = (int32)Y;
 			B.bUpgrading = Upgrading.Contains(B.Id);
+			double MaxLevel = 1;
+			(*O)->TryGetStringField(TEXT("name"), B.Name);
+			(*O)->TryGetNumberField(TEXT("maxLevel"), MaxLevel);
+			B.MaxLevel = (int32)MaxLevel;
+			const TSharedPtr<FJsonObject>* Up = nullptr;
+			if ((*O)->TryGetObjectField(TEXT("nextUpgrade"), Up))
+			{
+				double To = 0, Minutes = 0;
+				(*Up)->TryGetNumberField(TEXT("toLevel"), To);
+				(*Up)->TryGetNumberField(TEXT("minutes"), Minutes);
+				const TSharedPtr<FJsonObject>* Cost = nullptr;
+				(*Up)->TryGetObjectField(TEXT("cost"), Cost);
+				B.UpgradeLine = FString::Printf(TEXT("До уровня %d: %s, %d мин игрового времени"), (int32)To, Cost ? *CostLine(*Cost) : TEXT(""), (int32)Minutes);
+			}
+			const TSharedPtr<FJsonObject>* Ready = nullptr;
+			if ((*O)->TryGetObjectField(TEXT("ready"), Ready))
+			{
+				FString Res; double Amount = 0;
+				(*Ready)->TryGetStringField(TEXT("res"), Res);
+				(*Ready)->TryGetNumberField(TEXT("amount"), Amount);
+				FString Label = Res;
+				if (ResourceNames.IsValid()) { ResourceNames->TryGetStringField(Res, Label); }
+				B.ReadyLine = FString::Printf(TEXT("Готово к сбору: %s %d"), *Label, (int32)Amount);
+			}
 			Signature += FString::Printf(TEXT("%s:%s:%d:%d:%d:%d;"), *B.Id, *B.Type, B.Level, B.X, B.Y, B.bUpgrading ? 1 : 0);
 			Next.Add(B);
 		}
 	}
 
-	if (Signature != ShownSignature)
+	const bool bChanged = Signature != ShownSignature;
+	Buildings = MoveTemp(Next); // цены и «готово к сбору» меняются чаще, чем вид
+	if (bChanged)
 	{
 		ShownSignature = Signature;
-		Buildings = MoveTemp(Next);
 		Rebuild();
 		UE_LOG(LogKP, Display, TEXT("KP_CASTLE_SHOWN %s"), *Signature);
 	}
+	RefreshPanel();
 
 	// Надпись: имя замка, склад, стройка.
 	FString Name;
@@ -589,4 +749,146 @@ void AKPCastleActor::ApplyCastle(const TSharedPtr<FJsonObject>& Castle)
 		Text += TEXT("\n") + QueueLine;
 	}
 	SetStatus(Text);
+}
+
+// ---------------------------------------------------------------- выбор и приказы
+
+const FKPBuilding* AKPCastleActor::FindBuilding(const FString& Id) const
+{
+	return Buildings.FindByPredicate([&Id](const FKPBuilding& B) { return B.Id == Id; });
+}
+
+FString AKPCastleActor::CostLine(const TSharedPtr<FJsonObject>& Cost) const
+{
+	FString Line;
+	const TCHAR* Keys[] = { TEXT("wood"), TEXT("stone"), TEXT("grain"), TEXT("flour"), TEXT("bread") };
+	for (const TCHAR* Key : Keys)
+	{
+		double Amount = 0;
+		if (!Cost->TryGetNumberField(Key, Amount)) { continue; }
+		FString Label = Key;
+		if (ResourceNames.IsValid()) { ResourceNames->TryGetStringField(Key, Label); }
+		Line += FString::Printf(TEXT("%s%s %d"), Line.IsEmpty() ? TEXT("") : TEXT(", "), *Label, (int32)Amount);
+	}
+	return Line;
+}
+
+void AKPCastleActor::OnClick()
+{
+	APlayerController* PC = GetWorld()->GetFirstPlayerController();
+	float X = 0, Y = 0;
+	if (PC && PC->GetMousePosition(X, Y))
+	{
+		SelectAtScreen(FVector2D(X, Y));
+	}
+}
+
+void AKPCastleActor::SelectAtScreen(const FVector2D& Screen)
+{
+	APlayerController* PC = GetWorld()->GetFirstPlayerController();
+	FHitResult Hit;
+	FString Id;
+	if (PC && PC->GetHitResultAtScreenPosition(Screen, ECC_Visibility, false, Hit))
+	{
+		if (const FString* Found = PartOwners.Find(Hit.GetComponent()))
+		{
+			Id = *Found;
+		}
+	}
+	Select(Id); // щелчок мимо построек снимает выбор
+}
+
+void AKPCastleActor::Select(const FString& Id)
+{
+	if (Id == SelectedId)
+	{
+		return;
+	}
+	SelectedId = Id;
+	Notice.Reset();
+	Rebuild();
+	RefreshPanel();
+	UE_LOG(LogKP, Display, TEXT("KP_SELECTED %s"), *SelectedId);
+}
+
+void AKPCastleActor::RefreshPanel()
+{
+	if (!PanelText.IsValid())
+	{
+		return;
+	}
+	const FKPBuilding* B = FindBuilding(SelectedId);
+	FString Text;
+	bool bCanUpgrade = false;
+	if (!B)
+	{
+		Text = TEXT("Щёлкните по постройке, стене или воротам");
+	}
+	else
+	{
+		Text = FString::Printf(TEXT("%s, уровень %d из %d"), *B->Name, B->Level, B->MaxLevel);
+		if (!B->UpgradeLine.IsEmpty()) { Text += TEXT("\n") + B->UpgradeLine; bCanUpgrade = true; }
+		else { Text += TEXT("\nВыше уровня нет"); }
+		if (!B->ReadyLine.IsEmpty()) { Text += TEXT("\n") + B->ReadyLine; }
+	}
+	PanelText->SetText(FText::FromString(Text));
+	NoticeText->SetText(FText::FromString(Notice));
+	NoticeText->SetVisibility(Notice.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible);
+	UpgradeButton->SetVisibility(B ? EVisibility::Visible : EVisibility::Collapsed);
+	UpgradeButton->SetEnabled(bCanUpgrade);
+}
+
+void AKPCastleActor::SendOrder(const FString& Type, const FString& BuildingId)
+{
+	if (Token.IsEmpty())
+	{
+		Notice = TEXT("Нет связи с сервером, приказ не отправлен");
+		RefreshPanel();
+		return;
+	}
+	// Клиент только просит: можно ли и что получится, решает сервер.
+	TSharedRef<FJsonObject> Body = MakeShared<FJsonObject>();
+	Body->SetStringField(TEXT("type"), Type);
+	if (!BuildingId.IsEmpty()) { Body->SetStringField(TEXT("buildingId"), BuildingId); }
+	FString Raw;
+	FJsonSerializer::Serialize(Body, TJsonWriterFactory<>::Create(&Raw));
+
+	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Req = FHttpModule::Get().CreateRequest();
+	Req->SetURL(ServerUrl + TEXT("/api/order"));
+	Req->SetVerb(TEXT("POST"));
+	Req->SetHeader(TEXT("Content-Type"), TEXT("application/json"));
+	Req->SetHeader(TEXT("Authorization"), TEXT("Bearer ") + Token);
+	Req->SetContentAsString(Raw);
+	Req->SetTimeout(5.f);
+	TWeakObjectPtr<AKPCastleActor> Weak(this);
+	Req->OnProcessRequestComplete().BindLambda([Weak](FHttpRequestPtr R, FHttpResponsePtr S, bool bOk)
+	{
+		if (Weak.IsValid()) { Weak->OnOrder(R, S, bOk); }
+	});
+	Req->ProcessRequest();
+	UE_LOG(LogKP, Display, TEXT("KP_ORDER %s %s"), *Type, *BuildingId);
+}
+
+void AKPCastleActor::OnOrder(FHttpRequestPtr Req, FHttpResponsePtr Res, bool bOk)
+{
+	TSharedPtr<FJsonObject> Obj;
+	if (!bOk || !Res.IsValid()
+		|| !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Res->GetContentAsString()), Obj) || !Obj.IsValid())
+	{
+		Notice = TEXT("Сервер не ответил, приказ не выполнен");
+		RefreshPanel();
+		return;
+	}
+	Notice.Reset();
+	Obj->TryGetStringField(TEXT("error"), Notice); // отказ сервера показываем его же словами
+	UE_LOG(LogKP, Display, TEXT("KP_ORDER_RESULT %d %s"), Res->GetResponseCode(), *Notice);
+	const TSharedPtr<FJsonObject>* Castle = nullptr;
+	if (Obj->TryGetObjectField(TEXT("castle"), Castle))
+	{
+		ApplyCastle(*Castle);
+	}
+	else
+	{
+		RefreshPanel();
+	}
 }

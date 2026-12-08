@@ -19,6 +19,11 @@ struct FKPBuilding
 	int32 X = -1;
 	int32 Y = -1;
 	bool bUpgrading = false;
+	// для панели выбранной постройки
+	FString Name;
+	int32 MaxLevel = 1;
+	FString UpgradeLine;   // «До уровня 2: Дерево 50, Камень 10, 12 мин» или пусто, если выше некуда
+	FString ReadyLine;     // «Готово к сбору: Зерно 40» или пусто
 };
 
 /**
@@ -53,6 +58,10 @@ private:
 	TArray<FKPBuilding> Buildings;
 	FString ShownSignature;
 	bool bInConstruction = false;
+	FString SelectedId;                                   // выбранная постройка
+	FString PartOwnerId;                                  // чью часть сейчас ставит Part()
+	TMap<TWeakObjectPtr<UPrimitiveComponent>, FString> PartOwners;
+	TSharedPtr<class FJsonObject> ResourceNames;
 
 	void UseStartLayout();
 	void Rebuild();
@@ -65,6 +74,17 @@ private:
 	void Cone(float X, float Y, float Z, float D, float H, const TCHAR* Material);
 	void LevelPips(float X, float Y, int32 Level);
 	void Scaffold(float X, float Y, float Half, float H);
+	void SelectionFrame(float X, float Y, float Half);
+
+	// ----- выбор и приказы -----
+	void OnClick();
+	void SelectAtScreen(const FVector2D& Screen);
+	void Select(const FString& Id);
+	void SendOrder(const FString& Type, const FString& BuildingId);
+	void OnOrder(FHttpRequestPtr Req, FHttpResponsePtr Res, bool bOk);
+	void RefreshPanel();
+	const FKPBuilding* FindBuilding(const FString& Id) const;
+	FString CostLine(const TSharedPtr<class FJsonObject>& Cost) const;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UStaticMesh> CubeMesh;
@@ -92,5 +112,9 @@ private:
 	// ----- надпись на экране -----
 	TSharedPtr<STextBlock> StatusText;
 	TSharedPtr<SWidget> StatusRoot;
+	TSharedPtr<STextBlock> PanelText;
+	TSharedPtr<STextBlock> NoticeText;
+	TSharedPtr<SWidget> UpgradeButton;
+	FString Notice;
 	void SetStatus(const FString& Text);
 };

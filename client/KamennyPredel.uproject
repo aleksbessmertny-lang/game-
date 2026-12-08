@@ -4,8 +4,27 @@
 	"Category": "",
 	"Description": "Каменный Предел — клиент для ПК",
 	"Plugins": [
-		{ "Name": "PythonScriptPlugin", "Enabled": true },
-		{ "Name": "EditorScriptingUtilities", "Enabled": true },
-		{ "Name": "ModelingToolsEditorMode", "Enabled": true, "TargetAllowList": ["Editor"] }
+		{
+			"Name": "PythonScriptPlugin",
+			"Enabled": true
+		},
+		{
+			"Name": "EditorScriptingUtilities",
+			"Enabled": true
+		},
+		{
+			"Name": "ModelingToolsEditorMode",
+			"Enabled": true,
+			"TargetAllowList": [
+				"Editor"
+			]
+		}
+	],
+	"Modules": [
+		{
+			"Name": "KamennyPredel",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
 	]
 }

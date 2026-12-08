@@ -1,0 +1,96 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "Interfaces/IHttpRequest.h"
+#include "KPCastleActor.generated.h"
+
+class UStaticMesh;
+class UStaticMeshComponent;
+class STextBlock;
+class SWidget;
+
+/** Одна постройка так, как её прислал сервер. */
+struct FKPBuilding
+{
+	FString Id;
+	FString Type;
+	int32 Level = 1;
+	int32 X = -1;
+	int32 Y = -1;
+	bool bUpgrading = false;
+};
+
+/**
+ * Замок на клетке. Клиент ничего не считает: он входит на сервер, раз в две секунды
+ * спрашивает состояние замка и рисует постройки простыми фигурами.
+ * В редакторе, без сервера, показывает стартовую расстановку.
+ */
+UCLASS()
+class AKPCastleActor : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	AKPCastleActor();
+
+	virtual void OnConstruction(const FTransform& Transform) override;
+	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+
+	/** Сторона клетки, см. */
+	UPROPERTY(EditAnywhere, Category = "Замок")
+	float CellSize = 400.f;
+
+	UPROPERTY(EditAnywhere, Category = "Замок")
+	int32 GridWidth = 6;
+
+	UPROPERTY(EditAnywhere, Category = "Замок")
+	int32 GridHeight = 6;
+
+private:
+	// ----- вид -----
+	TArray<FKPBuilding> Buildings;
+	FString ShownSignature;
+	bool bInConstruction = false;
+
+	void UseStartLayout();
+	void Rebuild();
+	void BuildOne(const FKPBuilding& B);
+	void BuildWalls(int32 WallLevel, int32 GateLevel, bool bWallUp, bool bGateUp);
+	FVector CellCenter(int32 X, int32 Y) const;
+	UStaticMeshComponent* Part(UStaticMesh* Mesh, const FVector& BottomCenter, const FVector& Size, const TCHAR* Material);
+	void Box(float X, float Y, float Z, float SX, float SY, float SZ, const TCHAR* Material);
+	void Cyl(float X, float Y, float Z, float D, float H, const TCHAR* Material);
+	void Cone(float X, float Y, float Z, float D, float H, const TCHAR* Material);
+	void LevelPips(float X, float Y, int32 Level);
+	void Scaffold(float X, float Y, float Half, float H);
+
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMesh> CubeMesh;
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMesh> CylMesh;
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMesh> ConeMesh;
+
+	// ----- связь с сервером -----
+	FString ServerUrl;
+	FString Token;
+	FString AccountName;
+	FString AccountPassword;
+	FTimerHandle PollTimer;
+	bool bRequestInFlight = false;
+
+	void LoadAccount();
+	void SaveAccount() const;
+	void SignIn(bool bRegister);
+	void Poll();
+	void OnSignIn(FHttpRequestPtr Req, FHttpResponsePtr Res, bool bOk, bool bWasRegister);
+	void OnCastle(FHttpRequestPtr Req, FHttpResponsePtr Res, bool bOk);
+	void ApplyCastle(const TSharedPtr<class FJsonObject>& Castle);
+
+	// ----- надпись на экране -----
+	TSharedPtr<STextBlock> StatusText;
+	TSharedPtr<SWidget> StatusRoot;
+	void SetStatus(const FString& Text);
+};

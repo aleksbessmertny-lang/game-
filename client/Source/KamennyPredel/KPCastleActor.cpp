@@ -1,0 +1,592 @@
+#include "KPCastleActor.h"
+
+#include "Camera/CameraActor.h"
+#include "Components/SceneComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Dom/JsonObject.h"
+#include "Engine/Engine.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/PlayerController.h"
+#include "HttpModule.h"
+#include "Interfaces/IHttpResponse.h"
+#include "Materials/MaterialInterface.h"
+#include "Misc/CommandLine.h"
+#include "Misc/ConfigCacheIni.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Guid.h"
+#include "Misc/Paths.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
+#include "Styling/CoreStyle.h"
+#include "TimerManager.h"
+#include "UnrealClient.h"
+#include "Widgets/Layout/SBorder.h"
+#include "Widgets/Layout/SBox.h"
+#include "Widgets/SBoxPanel.h"
+#include "Widgets/Text/STextBlock.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogKP, Log, All);
+
+namespace
+{
+	const float PollSeconds = 2.f;
+	const float RetrySeconds = 3.f;
+
+	FString AccountFile()
+	{
+		return FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("kp_account.json"));
+	}
+
+	/** Чем выше уровень, тем выше постройка. */
+	float LevelScale(int32 Level)
+	{
+		return 1.f + 0.18f * FMath::Clamp(Level - 1, 0, 9);
+	}
+}
+
+AKPCastleActor::AKPCastleActor()
+{
+	PrimaryActorTick.bCanEverTick = false;
+	USceneComponent* Root = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
+	Root->SetMobility(EComponentMobility::Movable);
+	SetRootComponent(Root);
+}
+
+// ---------------------------------------------------------------- вид
+
+void AKPCastleActor::UseStartLayout()
+{
+	// То же, что START.buildings на сервере (src/core/config.js); нужно только для вида в редакторе.
+	Buildings.Reset();
+	const TCHAR* Types[] = { TEXT("farm"), TEXT("mill"), TEXT("bakery"), TEXT("warehouse"), TEXT("house"), TEXT("barracks") };
+	for (int32 i = 0; i < 6; ++i)
+	{
+		FKPBuilding B;
+		B.Id = FString::Printf(TEXT("b%d"), i + 1);
+		B.Type = Types[i];
+		B.X = i % 3;
+		B.Y = i / 3;
+		Buildings.Add(B);
+	}
+	FKPBuilding Wall; Wall.Id = TEXT("b7"); Wall.Type = TEXT("wall"); Buildings.Add(Wall);
+	FKPBuilding Gate; Gate.Id = TEXT("b8"); Gate.Type = TEXT("gate"); Buildings.Add(Gate);
+}
+
+void AKPCastleActor::OnConstruction(const FTransform& Transform)
+{
+	Super::OnConstruction(Transform);
+	UWorld* World = GetWorld();
+	if (World && World->IsGameWorld())
+	{
+		return; // в игре постройки ставит BeginPlay и ответы сервера
+	}
+	bInConstruction = true;
+	UseStartLayout();
+	Rebuild();
+	bInConstruction = false;
+}
+
+FVector AKPCastleActor::CellCenter(int32 X, int32 Y) const
+{
+	// Клетка (0,0) — дальний левый угол поля, если смотреть от ворот.
+	const float OX = -GridHeight * CellSize / 2 + CellSize / 2;
+	const float OY = -GridWidth * CellSize / 2 + CellSize / 2;
+	return FVector(OX + Y * CellSize, OY + X * CellSize, 0.f);
+}
+
+UStaticMeshComponent* AKPCastleActor::Part(UStaticMesh* Mesh, const FVector& BottomCenter, const FVector& Size, const TCHAR* Material)
+{
+	UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
+	C->CreationMethod = bInConstruction ? EComponentCreationMethod::UserConstructionScript : EComponentCreationMethod::Instance;
+	C->SetMobility(EComponentMobility::Movable);
+	C->SetStaticMesh(Mesh);
+	C->SetupAttachment(GetRootComponent());
+	// Фигуры движка имеют сторону 100 см и стоят центром в начале координат.
+	C->SetRelativeLocation(BottomCenter + FVector(0, 0, Size.Z / 2));
+	C->SetRelativeScale3D(Size / 100.f);
+	const FString Path = FString::Printf(TEXT("/Game/Materials/MI_%s.MI_%s"), Material, Material);
+	if (UMaterialInterface* M = LoadObject<UMaterialInterface>(nullptr, *Path))
+	{
+		C->SetMaterial(0, M);
+	}
+	C->RegisterComponent();
+	return C;
+}
+
+void AKPCastleActor::Box(float X, float Y, float Z, float SX, float SY, float SZ, const TCHAR* Material)
+{
+	Part(CubeMesh, FVector(X, Y, Z), FVector(SX, SY, SZ), Material);
+}
+
+void AKPCastleActor::Cyl(float X, float Y, float Z, float D, float H, const TCHAR* Material)
+{
+	Part(CylMesh, FVector(X, Y, Z), FVector(D, D, H), Material);
+}
+
+void AKPCastleActor::Cone(float X, float Y, float Z, float D, float H, const TCHAR* Material)
+{
+	Part(ConeMesh, FVector(X, Y, Z), FVector(D, D, H), Material);
+}
+
+void AKPCastleActor::LevelPips(float X, float Y, int32 Level)
+{
+	// Золотые кубики у переднего края клетки: сколько кубиков, такой уровень.
+	const int32 N = FMath::Clamp(Level, 1, 10);
+	for (int32 i = 0; i < N; ++i)
+	{
+		Box(X + CellSize / 2 - 22, Y - (N - 1) * 22.f + i * 44.f, 6, 26, 26, 26, TEXT("gold"));
+	}
+}
+
+void AKPCastleActor::Scaffold(float X, float Y, float Half, float H)
+{
+	// Леса: четыре жерди и обвязка поверху — постройку сейчас улучшают.
+	for (int32 sx = -1; sx <= 1; sx += 2)
+	{
+		for (int32 sy = -1; sy <= 1; sy += 2)
+		{
+			Cyl(X + sx * Half, Y + sy * Half, 0, 14, H, TEXT("wood"));
+		}
+		Box(X + sx * Half, Y, H - 14, 14, Half * 2, 14, TEXT("wood"));
+		Box(X, Y + sx * Half, H - 14, Half * 2, 14, 14, TEXT("wood"));
+	}
+}
+
+void AKPCastleActor::BuildOne(const FKPBuilding& B)
+{
+	const FVector C = CellCenter(B.X, B.Y);
+	const float X = C.X, Y = C.Y;
+	const float K = LevelScale(B.Level);
+	float Top = 200;
+
+	if (B.Type == TEXT("farm"))
+	{
+		Box(X, Y, 6, 340, 340, 20, TEXT("field"));
+		Box(X + 110, Y + 110, 6, 110, 110, 120 * K, TEXT("wood"));
+		Top = 126 * K;
+	}
+	else if (B.Type == TEXT("mill"))
+	{
+		Cyl(X, Y, 6, 200, 320 * K, TEXT("plaster"));
+		Cone(X, Y, 6 + 320 * K, 240, 140, TEXT("roof_dark"));
+		Box(X - 110, Y, 6 + 320 * K - 90, 10, 360, 40, TEXT("wood"));
+		Box(X - 110, Y, 6 + 320 * K - 250, 10, 40, 360, TEXT("wood"));
+		Top = 470 * K;
+	}
+	else if (B.Type == TEXT("bakery"))
+	{
+		Box(X, Y, 6, 280, 240, 180 * K, TEXT("plaster"));
+		Box(X, Y, 6 + 180 * K, 300, 260, 60, TEXT("roof_red"));
+		Cyl(X + 60, Y + 80, 6 + 180 * K, 50, 160, TEXT("stone_dark"));
+		Top = 180 * K + 170;
+	}
+	else if (B.Type == TEXT("warehouse"))
+	{
+		Box(X, Y, 6, 340, 260, 220 * K, TEXT("wood"));
+		Box(X, Y, 6 + 220 * K, 360, 280, 50, TEXT("roof_dark"));
+		Top = 220 * K + 60;
+	}
+	else if (B.Type == TEXT("house"))
+	{
+		Box(X, Y, 6, 240, 240, 200 * K, TEXT("plaster"));
+		Cone(X, Y, 6 + 200 * K, 340, 170, TEXT("roof_red"));
+		Top = 200 * K + 180;
+	}
+	else if (B.Type == TEXT("barracks"))
+	{
+		Box(X, Y, 6, 340, 300, 240 * K, TEXT("stone"));
+		Box(X, Y, 6 + 240 * K, 360, 320, 30, TEXT("stone_dark"));
+		Cyl(X + 140, Y - 120, 36 + 240 * K, 8, 200, TEXT("wood"));
+		Box(X + 140, Y - 80, 176 + 240 * K, 4, 80, 50, TEXT("flag"));
+		Top = 240 * K + 240;
+	}
+	else
+	{
+		// Незнакомая постройка: сервер знает больше клиента, покажем хотя бы короб.
+		Box(X, Y, 6, 260, 260, 200 * K, TEXT("stone"));
+		Top = 200 * K;
+	}
+
+	LevelPips(X, Y, B.Level);
+	if (B.bUpgrading)
+	{
+		Scaffold(X, Y, CellSize / 2 - 14, Top + 60);
+	}
+}
+
+void AKPCastleActor::BuildWalls(int32 WallLevel, int32 GateLevel, bool bWallUp, bool bGateUp)
+{
+	const float Half = GridWidth * CellSize / 2 + 200;
+	const float WallT = 120;
+	const float WallH = 340 * LevelScale(WallLevel);
+	const float Gap = 500;
+	const float Seg = Half - Gap / 2;
+
+	Box(-Half, 0, 0, WallT, Half * 2, WallH, TEXT("stone"));
+	Box(0, -Half, 0, Half * 2, WallT, WallH, TEXT("stone"));
+	Box(0, Half, 0, Half * 2, WallT, WallH, TEXT("stone"));
+	Box(Half, -(Gap / 2 + Seg / 2), 0, WallT, Seg, WallH, TEXT("stone"));
+	Box(Half, (Gap / 2 + Seg / 2), 0, WallT, Seg, WallH, TEXT("stone"));
+
+	for (int32 sx = -1; sx <= 1; sx += 2)
+	{
+		for (int32 sy = -1; sy <= 1; sy += 2)
+		{
+			Cyl(sx * Half, sy * Half, 0, 360, WallH + 200, TEXT("stone_dark"));
+			Cone(sx * Half, sy * Half, WallH + 200, 420, 260, TEXT("roof_dark"));
+			if (bWallUp)
+			{
+				Scaffold(sx * Half, sy * Half, 210, WallH + 260);
+			}
+		}
+	}
+
+	const float GateH = 340 * LevelScale(GateLevel);
+	for (int32 s = -1; s <= 1; s += 2)
+	{
+		Cyl(Half, s * (Gap / 2 + 110), 0, 260, GateH + 160, TEXT("stone_dark"));
+	}
+	Box(Half, 0, GateH, WallT + 40, Gap, 130, TEXT("stone_dark"));
+	Box(Half + 40, 0, 0, 20, Gap - 40, GateH - 20, TEXT("wood"));
+	if (bGateUp)
+	{
+		Scaffold(Half + 120, 0, 240, GateH + 200);
+	}
+	// Уровни стены и ворот — кубики перед воротами, слева и справа.
+	for (int32 i = 0; i < FMath::Clamp(WallLevel, 1, 10); ++i)
+	{
+		Box(Half + 160, -Gap / 2 - 260 - i * 44.f, 0, 26, 26, 26, TEXT("gold"));
+	}
+	for (int32 i = 0; i < FMath::Clamp(GateLevel, 1, 10); ++i)
+	{
+		Box(Half + 160, Gap / 2 + 260 + i * 44.f, 0, 26, 26, 26, TEXT("gold"));
+	}
+}
+
+void AKPCastleActor::Rebuild()
+{
+	if (!CubeMesh)
+	{
+		CubeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+		CylMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+		ConeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cone.Cone"));
+	}
+
+	TArray<UStaticMeshComponent*> Old;
+	GetComponents<UStaticMeshComponent>(Old);
+	for (UStaticMeshComponent* C : Old)
+	{
+		C->DestroyComponent();
+	}
+
+	int32 WallLevel = 1, GateLevel = 1;
+	bool bWallUp = false, bGateUp = false;
+	for (const FKPBuilding& B : Buildings)
+	{
+		if (B.Type == TEXT("wall")) { WallLevel = B.Level; bWallUp = B.bUpgrading; }
+		else if (B.Type == TEXT("gate")) { GateLevel = B.Level; bGateUp = B.bUpgrading; }
+		else if (B.Level > 0 && B.X >= 0 && B.Y >= 0) { BuildOne(B); }
+	}
+	BuildWalls(WallLevel, GateLevel, bWallUp, bGateUp);
+}
+
+// ---------------------------------------------------------------- игра
+
+void AKPCastleActor::BeginPlay()
+{
+	Super::BeginPlay();
+
+	UseStartLayout();
+	Rebuild();
+
+	// Камера обзора и курсор.
+	if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
+	{
+		TActorIterator<ACameraActor> Cam(GetWorld());
+		if (Cam)
+		{
+			PC->SetViewTarget(*Cam);
+		}
+		PC->bShowMouseCursor = true;
+	}
+
+	// Надпись в левом верхнем углу.
+	if (GEngine && GEngine->GameViewport)
+	{
+		SAssignNew(StatusRoot, SVerticalBox)
+			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left).Padding(24)
+			[
+				SNew(SBorder)
+				.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+				.BorderBackgroundColor(FLinearColor(0.02f, 0.02f, 0.02f, 0.6f))
+				.Padding(16)
+				[
+					SAssignNew(StatusText, STextBlock)
+					.Font(FCoreStyle::GetDefaultFontStyle("Bold", 15))
+					.ColorAndOpacity(FLinearColor(1.f, 0.96f, 0.86f))
+				]
+			];
+		GEngine->GameViewport->AddViewportWidgetContent(StatusRoot.ToSharedRef());
+	}
+
+	// Для проверки без человека: запуск с -KPShotEvery=5 раз в 5 секунд кладёт снимок экрана в Saved/kp_live.png.
+	float ShotEvery = 0.f;
+	if (FParse::Value(FCommandLine::Get(), TEXT("KPShotEvery="), ShotEvery) && ShotEvery > 0.f)
+	{
+		FTimerHandle Shot;
+		GetWorldTimerManager().SetTimer(Shot, FTimerDelegate::CreateLambda([]()
+		{
+			FScreenshotRequest::RequestScreenshot(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("kp_live.png")), true, false);
+		}), ShotEvery, true);
+	}
+
+	ServerUrl = TEXT("http://127.0.0.1:8080");
+	GConfig->GetString(TEXT("KamennyPredel"), TEXT("ServerUrl"), ServerUrl, GGameIni);
+	ServerUrl.RemoveFromEnd(TEXT("/"));
+
+	SetStatus(TEXT("Соединяюсь с сервером…"));
+	LoadAccount();
+	SignIn(AccountName.IsEmpty());
+}
+
+void AKPCastleActor::EndPlay(const EEndPlayReason::Type Reason)
+{
+	GetWorldTimerManager().ClearTimer(PollTimer);
+	if (StatusRoot.IsValid() && GEngine && GEngine->GameViewport)
+	{
+		GEngine->GameViewport->RemoveViewportWidgetContent(StatusRoot.ToSharedRef());
+	}
+	StatusRoot.Reset();
+	StatusText.Reset();
+	Super::EndPlay(Reason);
+}
+
+void AKPCastleActor::SetStatus(const FString& Text)
+{
+	if (StatusText.IsValid())
+	{
+		StatusText->SetText(FText::FromString(Text));
+	}
+}
+
+// ---------------------------------------------------------------- связь
+
+void AKPCastleActor::LoadAccount()
+{
+	// Учётная запись клиента лежит в Saved/kp_account.json и в репозиторий не попадает.
+	FString Raw;
+	TSharedPtr<FJsonObject> Obj;
+	if (FFileHelper::LoadFileToString(Raw, *AccountFile())
+		&& FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Raw), Obj) && Obj.IsValid())
+	{
+		Obj->TryGetStringField(TEXT("name"), AccountName);
+		Obj->TryGetStringField(TEXT("password"), AccountPassword);
+	}
+}
+
+void AKPCastleActor::SaveAccount() const
+{
+	TSharedRef<FJsonObject> Obj = MakeShared<FJsonObject>();
+	Obj->SetStringField(TEXT("name"), AccountName);
+	Obj->SetStringField(TEXT("password"), AccountPassword);
+	FString Raw;
+	FJsonSerializer::Serialize(Obj, TJsonWriterFactory<>::Create(&Raw));
+	FFileHelper::SaveStringToFile(Raw, *AccountFile(), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+}
+
+void AKPCastleActor::SignIn(bool bRegister)
+{
+	if (bRegister)
+	{
+		// Первый запуск: заводим свой замок на сервере.
+		AccountName = TEXT("pc_") + FGuid::NewGuid().ToString(EGuidFormats::Digits).Left(6).ToLower();
+		AccountPassword = FGuid::NewGuid().ToString(EGuidFormats::Digits).ToLower();
+	}
+	TSharedRef<FJsonObject> Body = MakeShared<FJsonObject>();
+	Body->SetStringField(TEXT("name"), AccountName);
+	Body->SetStringField(TEXT("password"), AccountPassword);
+	FString Raw;
+	FJsonSerializer::Serialize(Body, TJsonWriterFactory<>::Create(&Raw));
+
+	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Req = FHttpModule::Get().CreateRequest();
+	Req->SetURL(ServerUrl + (bRegister ? TEXT("/api/register") : TEXT("/api/login")));
+	Req->SetVerb(TEXT("POST"));
+	Req->SetHeader(TEXT("Content-Type"), TEXT("application/json"));
+	Req->SetContentAsString(Raw);
+	Req->SetTimeout(5.f);
+	TWeakObjectPtr<AKPCastleActor> Weak(this);
+	Req->OnProcessRequestComplete().BindLambda([Weak, bRegister](FHttpRequestPtr R, FHttpResponsePtr S, bool bOk)
+	{
+		if (Weak.IsValid()) { Weak->OnSignIn(R, S, bOk, bRegister); }
+	});
+	Req->ProcessRequest();
+}
+
+void AKPCastleActor::OnSignIn(FHttpRequestPtr Req, FHttpResponsePtr Res, bool bOk, bool bWasRegister)
+{
+	TSharedPtr<FJsonObject> Obj;
+	const bool bParsed = bOk && Res.IsValid()
+		&& FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Res->GetContentAsString()), Obj) && Obj.IsValid();
+
+	if (bParsed && Res->GetResponseCode() == 200 && Obj->TryGetStringField(TEXT("token"), Token))
+	{
+		if (bWasRegister) { SaveAccount(); }
+		UE_LOG(LogKP, Display, TEXT("KP_SIGNED_IN %s"), *AccountName);
+		Poll();
+		GetWorldTimerManager().SetTimer(PollTimer, this, &AKPCastleActor::Poll, PollSeconds, true);
+		return;
+	}
+
+	TWeakObjectPtr<AKPCastleActor> Weak(this);
+	if (bParsed && Res->GetResponseCode() == 401 && !bWasRegister)
+	{
+		// Сервер нас не знает (например, его мир начали заново) — заводим замок снова.
+		SignIn(true);
+		return;
+	}
+	SetStatus(FString::Printf(TEXT("Нет связи с сервером %s\nЗапустите сервер замка, клиент подключится сам."), *ServerUrl));
+	FTimerHandle Retry;
+	const bool bAgainRegister = bWasRegister;
+	GetWorldTimerManager().SetTimer(Retry, FTimerDelegate::CreateLambda([Weak, bAgainRegister]()
+	{
+		if (Weak.IsValid()) { Weak->SignIn(bAgainRegister); }
+	}), RetrySeconds, false);
+}
+
+void AKPCastleActor::Poll()
+{
+	if (bRequestInFlight || Token.IsEmpty())
+	{
+		return;
+	}
+	bRequestInFlight = true;
+	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Req = FHttpModule::Get().CreateRequest();
+	Req->SetURL(ServerUrl + TEXT("/api/castle"));
+	Req->SetVerb(TEXT("GET"));
+	Req->SetHeader(TEXT("Authorization"), TEXT("Bearer ") + Token);
+	Req->SetTimeout(5.f);
+	TWeakObjectPtr<AKPCastleActor> Weak(this);
+	Req->OnProcessRequestComplete().BindLambda([Weak](FHttpRequestPtr R, FHttpResponsePtr S, bool bOk)
+	{
+		if (Weak.IsValid()) { Weak->OnCastle(R, S, bOk); }
+	});
+	Req->ProcessRequest();
+}
+
+void AKPCastleActor::OnCastle(FHttpRequestPtr Req, FHttpResponsePtr Res, bool bOk)
+{
+	bRequestInFlight = false;
+	if (!bOk || !Res.IsValid())
+	{
+		SetStatus(FString::Printf(TEXT("Связь с сервером %s потеряна, пробую снова…"), *ServerUrl));
+		return;
+	}
+	if (Res->GetResponseCode() == 401)
+	{
+		// Сеанс кончился — входим заново.
+		Token.Reset();
+		GetWorldTimerManager().ClearTimer(PollTimer);
+		SignIn(false);
+		return;
+	}
+	TSharedPtr<FJsonObject> Obj;
+	if (Res->GetResponseCode() == 200
+		&& FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Res->GetContentAsString()), Obj) && Obj.IsValid())
+	{
+		ApplyCastle(Obj);
+	}
+}
+
+void AKPCastleActor::ApplyCastle(const TSharedPtr<FJsonObject>& Castle)
+{
+	// Кого сейчас улучшают.
+	TSet<FString> Upgrading;
+	FString QueueLine;
+	const TArray<TSharedPtr<FJsonValue>>* Queue = nullptr;
+	if (Castle->TryGetArrayField(TEXT("queue"), Queue))
+	{
+		for (const TSharedPtr<FJsonValue>& V : *Queue)
+		{
+			const TSharedPtr<FJsonObject>* Q = nullptr;
+			if (!V->TryGetObject(Q)) { continue; }
+			FString Id, Name;
+			double ToLevel = 0, Left = 0;
+			(*Q)->TryGetStringField(TEXT("buildingId"), Id);
+			(*Q)->TryGetStringField(TEXT("name"), Name);
+			(*Q)->TryGetNumberField(TEXT("toLevel"), ToLevel);
+			(*Q)->TryGetNumberField(TEXT("secondsLeft"), Left);
+			if (Upgrading.Num() == 0)
+			{
+				Upgrading.Add(Id); // строят только первую в очереди, остальные ждут
+				QueueLine = FString::Printf(TEXT("Стройка: %s, уровень %d, осталось %d с"), *Name, (int32)ToLevel, (int32)Left);
+			}
+		}
+		if (Queue->Num() > 1)
+		{
+			QueueLine += FString::Printf(TEXT(" (в очереди ещё %d)"), Queue->Num() - 1);
+		}
+	}
+
+	TArray<FKPBuilding> Next;
+	FString Signature;
+	const TArray<TSharedPtr<FJsonValue>>* List = nullptr;
+	if (Castle->TryGetArrayField(TEXT("buildings"), List))
+	{
+		for (const TSharedPtr<FJsonValue>& V : *List)
+		{
+			const TSharedPtr<FJsonObject>* O = nullptr;
+			if (!V->TryGetObject(O)) { continue; }
+			FKPBuilding B;
+			double Level = 1, X = -1, Y = -1;
+			(*O)->TryGetStringField(TEXT("id"), B.Id);
+			(*O)->TryGetStringField(TEXT("type"), B.Type);
+			(*O)->TryGetNumberField(TEXT("level"), Level);
+			(*O)->TryGetNumberField(TEXT("x"), X); // у стены и ворот места на клетке нет
+			(*O)->TryGetNumberField(TEXT("y"), Y);
+			B.Level = (int32)Level; B.X = (int32)X; B.Y = (int32)Y;
+			B.bUpgrading = Upgrading.Contains(B.Id);
+			Signature += FString::Printf(TEXT("%s:%s:%d:%d:%d:%d;"), *B.Id, *B.Type, B.Level, B.X, B.Y, B.bUpgrading ? 1 : 0);
+			Next.Add(B);
+		}
+	}
+
+	if (Signature != ShownSignature)
+	{
+		ShownSignature = Signature;
+		Buildings = MoveTemp(Next);
+		Rebuild();
+		UE_LOG(LogKP, Display, TEXT("KP_CASTLE_SHOWN %s"), *Signature);
+	}
+
+	// Надпись: имя замка, склад, стройка.
+	FString Name;
+	Castle->TryGetStringField(TEXT("name"), Name);
+	FString Text = Name;
+	const TSharedPtr<FJsonObject>* Storage = nullptr;
+	const TSharedPtr<FJsonObject>* Names = nullptr;
+	if (Castle->TryGetObjectField(TEXT("storage"), Storage))
+	{
+		Castle->TryGetObjectField(TEXT("resourceNames"), Names);
+		FString Line;
+		// Порядок как в цепочке хлеба; ресурс, которого сервер не прислал, пропускаем.
+		const TCHAR* Keys[] = { TEXT("wood"), TEXT("stone"), TEXT("grain"), TEXT("flour"), TEXT("bread") };
+		for (const TCHAR* Key : Keys)
+		{
+			double Amount = 0;
+			if (!(*Storage)->TryGetNumberField(Key, Amount)) { continue; }
+			FString Label = Key;
+			if (Names) { (*Names)->TryGetStringField(Key, Label); }
+			Line += FString::Printf(TEXT("%s%s %d"), Line.IsEmpty() ? TEXT("") : TEXT("   "), *Label, (int32)Amount);
+		}
+		Text += TEXT("\n") + Line;
+	}
+	if (!QueueLine.IsEmpty())
+	{
+		Text += TEXT("\n") + QueueLine;
+	}
+	SetStatus(Text);
+}

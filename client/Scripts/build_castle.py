@@ -1,4 +1,4 @@
-# Собирает сцену замка из простых фигур: поле 6×6 клеток, постройки, стена с башнями и воротами, свет.
+# Собирает сцену замка: луг, поле 6×6 клеток, свет, камера и сам замок (его рисует код игры).
 # Запуск без открытого редактора: см. client/README.md. Повторный запуск собирает сцену заново.
 # Расстановка взята из стартового замка сервера (src/core/config.js, START.buildings);
 # позже клиент будет брать её у сервера на лету.
@@ -20,7 +20,7 @@ COLORS = {
     "grass": (0.16, 0.30, 0.08), "tile": (0.30, 0.36, 0.16), "tile_dark": (0.25, 0.31, 0.13),
     "stone": (0.42, 0.40, 0.37), "stone_dark": (0.28, 0.27, 0.25), "wood": (0.35, 0.20, 0.09),
     "roof_red": (0.45, 0.10, 0.06), "roof_dark": (0.18, 0.12, 0.08), "field": (0.75, 0.62, 0.18),
-    "plaster": (0.80, 0.74, 0.60), "flag": (0.60, 0.05, 0.05),
+    "plaster": (0.80, 0.74, 0.60), "flag": (0.60, 0.05, 0.05), "gold": (0.95, 0.65, 0.08),
 }
 
 assets = unreal.AssetToolsHelpers.get_asset_tools()
@@ -105,64 +105,12 @@ for gx in range(GRID_W):
         m = "tile" if (gx + gy) % 2 == 0 else "tile_dark"
         box(cx, cy, 0, CELL - 16, CELL - 16, 6, m, "Земля/Клетки", f"Клетка {gx},{gy}")
 
-# ---------- постройки ----------
-def build(kind, gx, gy):
-    cx, cy = cell_center(gx, gy)
-    f = f"Постройки/{NAMES[kind]}"
-    if kind == "farm":
-        box(cx, cy, 6, 340, 340, 20, "field", f, "Поле")
-        box(cx + 110, cy + 110, 6, 110, 110, 120, "wood", f, "Сарай")
-        top = 160
-    elif kind == "mill":
-        cyl(cx, cy, 6, 200, 320, "plaster", f, "Башня мельницы")
-        cone(cx, cy, 326, 240, 140, "roof_dark", f, "Крыша мельницы")
-        box(cx - 110, cy, 230, 10, 360, 40, "wood", f, "Крыло 1")
-        box(cx - 110, cy, 70, 10, 40, 360, "wood", f, "Крыло 2")
-        top = 500
-    elif kind == "bakery":
-        box(cx, cy, 6, 280, 240, 180, "plaster", f, "Дом пекарни")
-        box(cx, cy, 186, 300, 260, 60, "roof_red", f, "Крыша")
-        cyl(cx + 60, cy + 80, 186, 50, 160, "stone_dark", f, "Труба")
-        top = 380
-    elif kind == "warehouse":
-        box(cx, cy, 6, 340, 260, 220, "wood", f, "Амбар")
-        box(cx, cy, 226, 360, 280, 50, "roof_dark", f, "Крыша")
-        top = 310
-    elif kind == "house":
-        box(cx, cy, 6, 240, 240, 200, "plaster", f, "Дом")
-        cone(cx, cy, 206, 340, 170, "roof_red", f, "Крыша")
-        top = 410
-    elif kind == "barracks":
-        box(cx, cy, 6, 340, 300, 240, "stone", f, "Казарма")
-        box(cx, cy, 246, 360, 320, 30, "stone_dark", f, "Зубцы")
-        cyl(cx + 140, cy - 120, 276, 8, 200, "wood", f, "Древко")
-        box(cx + 140, cy - 80, 416, 4, 80, 50, "flag", f, "Флаг")
-        top = 500
-    label3d(NAMES[kind], cx, cy, top + 40, f)
-
-for kind, gx, gy in START_BUILDINGS:
-    build(kind, gx, gy)
-
-# ---------- стена, башни, ворота ----------
-half = GRID_W * CELL / 2 + 200
-WALL_H, WALL_T = 340, 120
-f = "Стена"
-box(-half, 0, 0, WALL_T, half * 2, WALL_H, "stone", f, "Стена северная")
-box(0, -half, 0, half * 2, WALL_T, WALL_H, "stone", f, "Стена западная")
-box(0, half, 0, half * 2, WALL_T, WALL_H, "stone", f, "Стена восточная")
-gap = 500
-seg = half - gap / 2
-box(half, -(gap / 2 + seg / 2), 0, WALL_T, seg, WALL_H, "stone", f, "Стена южная 1")
-box(half, (gap / 2 + seg / 2), 0, WALL_T, seg, WALL_H, "stone", f, "Стена южная 2")
-for i, (tx, ty) in enumerate([(-half, -half), (-half, half), (half, -half), (half, half)]):
-    cyl(tx, ty, 0, 360, 540, "stone_dark", "Стена/Башни", f"Башня {i + 1}")
-    cone(tx, ty, 540, 420, 260, "roof_dark", "Стена/Башни", f"Крыша башни {i + 1}")
-fg = "Стена/Ворота"
-for s in (-1, 1):
-    cyl(half, s * (gap / 2 + 110), 0, 260, 500, "stone_dark", fg, f"Надвратная башня {s}")
-box(half, 0, 340, WALL_T + 40, gap, 130, "stone_dark", fg, "Арка")
-box(half + 40, 0, 0, 20, gap - 40, 320, "wood", fg, "Створки")
-label3d(NAMES["gate"], half + 200, 0, 560, fg)
+# ---------- замок ----------
+# Постройки, стену и ворота рисует код игры (Source/KamennyPredel/KPCastleActor.cpp):
+# в редакторе — стартовую расстановку, в игре — то, что прислал сервер.
+castle_class = unreal.load_class(None, "/Script/KamennyPredel.KPCastleActor")
+castle = actors.spawn_actor_from_class(castle_class, unreal.Vector(0, 0, 0))
+castle.set_actor_label("Замок")
 
 # ---------- свет и небо ----------
 sun = actors.spawn_actor_from_class(unreal.DirectionalLight, unreal.Vector(0, 0, 3000), unreal.Rotator(0, -40, -50))

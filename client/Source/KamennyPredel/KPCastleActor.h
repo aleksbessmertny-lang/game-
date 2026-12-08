@@ -72,6 +72,12 @@ private:
 	void Box(float X, float Y, float Z, float SX, float SY, float SZ, const TCHAR* Material);
 	void Cyl(float X, float Y, float Z, float D, float H, const TCHAR* Material);
 	void Cone(float X, float Y, float Z, float D, float H, const TCHAR* Material);
+	// срубы и тесовые крыши (облик деревянной Руси по эскизам)
+	UStaticMeshComponent* PartAt(UStaticMesh* Mesh, const FVector& Center, const FVector& Size, const FRotator& Rot, const TCHAR* Material);
+	void LogX(float X, float Y, float Z, float Len, float D, int32 Tint);
+	void LogY(float X, float Y, float Z, float Len, float D, int32 Tint);
+	float LogWalls(float X, float Y, float Z, float SX, float SY, float H, float D = 30.f);
+	void Gable(float X, float Y, float Z, float SX, float SY, float Rise, bool bRidgeAlongX, float D = 30.f);
 	void LevelPips(float X, float Y, int32 Level);
 	void Scaffold(float X, float Y, float Half, float H);
 	void SelectionFrame(float X, float Y, float Half);

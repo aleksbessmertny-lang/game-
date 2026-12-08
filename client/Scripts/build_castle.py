@@ -6,6 +6,7 @@ import unreal
 
 MAP = "/Game/Maps/Castle"
 MAT_DIR = "/Game/Materials"
+EXPOSURE = 0.7        # чем больше число, тем темнее кадр
 CELL = 400.0          # сторона клетки, см (4 м)
 GRID_W, GRID_H = 6, 6
 
@@ -17,10 +18,12 @@ NAMES = {"farm": "Ферма", "mill": "Мельница", "bakery": "Пекар
          "house": "Дом", "barracks": "Казарма", "gate": "Ворота"}
 
 COLORS = {
-    "grass": (0.16, 0.30, 0.08), "tile": (0.30, 0.36, 0.16), "tile_dark": (0.25, 0.31, 0.13),
+    "grass": (0.10, 0.14, 0.05), "tile": (0.17, 0.14, 0.09), "tile_dark": (0.13, 0.15, 0.06),
+    "log_a": (0.24, 0.16, 0.10), "log_b": (0.29, 0.21, 0.14), "log_c": (0.19, 0.14, 0.10), "log_dark": (0.05, 0.04, 0.03),
+    "plank_a": (0.22, 0.20, 0.17), "plank_b": (0.27, 0.25, 0.22), "plank_c": (0.18, 0.16, 0.14), "thatch": (0.55, 0.42, 0.16),
     "stone": (0.42, 0.40, 0.37), "stone_dark": (0.28, 0.27, 0.25), "wood": (0.35, 0.20, 0.09),
-    "roof_red": (0.45, 0.10, 0.06), "roof_dark": (0.18, 0.12, 0.08), "field": (0.75, 0.62, 0.18),
-    "plaster": (0.80, 0.74, 0.60), "flag": (0.60, 0.05, 0.05), "gold": (0.95, 0.65, 0.08),
+    "roof_red": (0.45, 0.10, 0.06), "roof_dark": (0.18, 0.12, 0.08), "field": (0.55, 0.42, 0.13),
+    "plaster": (0.62, 0.58, 0.50), "flag": (0.60, 0.05, 0.05), "gold": (0.95, 0.65, 0.08),
 }
 
 assets = unreal.AssetToolsHelpers.get_asset_tools()
@@ -117,7 +120,7 @@ sun = actors.spawn_actor_from_class(unreal.DirectionalLight, unreal.Vector(0, 0,
 sun.set_folder_path("Свет"); sun.set_actor_label("Солнце")
 lc = sun.get_component_by_class(unreal.DirectionalLightComponent)
 lc.set_editor_property("mobility", unreal.ComponentMobility.MOVABLE)  # живой свет: без пометок Preview
-lc.set_editor_property("intensity", 6.0)
+lc.set_editor_property("intensity", 4.5)  # мягкий свет пасмурного дня, как на эскизах
 lc.set_editor_property("atmosphere_sun_light", True)
 sky = actors.spawn_actor_from_class(unreal.SkyAtmosphere, unreal.Vector(0, 0, 0))
 sky.set_folder_path("Свет"); sky.set_actor_label("Небо")
@@ -130,9 +133,20 @@ fog = actors.spawn_actor_from_class(unreal.ExponentialHeightFog, unreal.Vector(0
 fog.set_folder_path("Свет"); fog.set_actor_label("Дымка")
 fog.get_component_by_class(unreal.ExponentialHeightFogComponent).set_editor_property("fog_density", 0.002)
 
+# Постоянная яркость кадра: иначе движок сам высветляет тёмное дерево до белёсого.
+ppv = actors.spawn_actor_from_class(unreal.PostProcessVolume, unreal.Vector(0, 0, 0))
+ppv.set_folder_path("Свет"); ppv.set_actor_label("Яркость кадра")
+ppv.set_editor_property("unbound", True)
+pps = ppv.get_editor_property("settings")
+pps.set_editor_property("override_auto_exposure_min_brightness", True)
+pps.set_editor_property("override_auto_exposure_max_brightness", True)
+pps.set_editor_property("auto_exposure_min_brightness", EXPOSURE)
+pps.set_editor_property("auto_exposure_max_brightness", EXPOSURE)
+ppv.set_editor_property("settings", pps)
+
 # ---------- точка обзора ----------
 # Камера стоит снаружи, со стороны ворот, сверху под углом — так, как игрок будет смотреть на замок.
-view_loc = unreal.Vector(2700, -1450, 2100)
+view_loc = unreal.Vector(2500, -1350, 1850)
 view_rot = unreal.Rotator(0, -34, 152)   # (roll, pitch, yaw)
 ps = actors.spawn_actor_from_class(unreal.PlayerStart, view_loc, view_rot)
 ps.set_actor_label("Точка входа")

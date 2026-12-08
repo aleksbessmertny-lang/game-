@@ -126,6 +126,96 @@ UStaticMeshComponent* AKPCastleActor::Part(UStaticMesh* Mesh, const FVector& Bot
 	return C;
 }
 
+UStaticMeshComponent* AKPCastleActor::PartAt(UStaticMesh* Mesh, const FVector& Center, const FVector& Size, const FRotator& Rot, const TCHAR* Material)
+{
+	UStaticMeshComponent* C = Part(Mesh, Center - FVector(0, 0, Size.Z / 2), Size, Material);
+	C->SetRelativeRotation(Rot);
+	return C;
+}
+
+namespace
+{
+	const TCHAR* LogTints[] = { TEXT("log_a"), TEXT("log_b"), TEXT("log_c") };
+	const TCHAR* PlankTints[] = { TEXT("plank_a"), TEXT("plank_b"), TEXT("plank_c") };
+	/** Устойчивый «случайный» оттенок: одно и то же бревно всегда одного цвета. */
+	int32 Tint3(int32 A, int32 B) { return FMath::Abs((A * 7919 + B * 104729 + A * B * 31) % 3); }
+}
+
+void AKPCastleActor::LogX(float X, float Y, float Z, float Len, float D, int32 Tint)
+{
+	PartAt(CylMesh, FVector(X, Y, Z), FVector(D, D, Len), FRotator(90, 0, 0), LogTints[Tint % 3]);
+}
+
+void AKPCastleActor::LogY(float X, float Y, float Z, float Len, float D, int32 Tint)
+{
+	PartAt(CylMesh, FVector(X, Y, Z), FVector(D, D, Len), FRotator(0, 0, 90), LogTints[Tint % 3]);
+}
+
+/** Сруб: венцы из брёвен с выпусками по углам. Возвращает высоту верха стен. */
+float AKPCastleActor::LogWalls(float X, float Y, float Z, float SX, float SY, float H, float D)
+{
+	const int32 N = FMath::Max(2, FMath::RoundToInt(H / D));
+	const float Over = D * 1.2f;
+	for (int32 i = 0; i < N; ++i)
+	{
+		const float ZL = Z + D / 2 + i * D;
+		LogX(X, Y - SY / 2, ZL, SX + Over * 2, D, Tint3(i, 1));
+		LogX(X, Y + SY / 2, ZL, SX + Over * 2, D, Tint3(i, 2));
+		LogY(X - SX / 2, Y, ZL + D / 2, SY + Over * 2, D, Tint3(i, 3));
+		LogY(X + SX / 2, Y, ZL + D / 2, SY + Over * 2, D, Tint3(i, 4));
+	}
+	// Тёмная сердцевина, чтобы между брёвнами не просвечивало.
+	Box(X, Y, Z, SX - D * 0.6f, SY - D * 0.6f, N * D, TEXT("log_dark"));
+	return Z + N * D + D / 2;
+}
+
+/** Двускатная тесовая крыша с бревенчатыми фронтонами. */
+void AKPCastleActor::Gable(float X, float Y, float Z, float SX, float SY, float Rise, bool bRidgeAlongX, float D)
+{
+	const float Span = bRidgeAlongX ? SY : SX;   // поперёк конька
+	const float Len = bRidgeAlongX ? SX : SY;    // вдоль конька
+	const float Ov = 34.f;
+	// фронтоны: брёвна, которые укорачиваются к коньку
+	const int32 N = FMath::Max(1, FMath::FloorToInt(Rise / D));
+	for (int32 i = 0; i < N; ++i)
+	{
+		const float L = Span * (1.f - (i + 0.5f) / N);
+		const float ZL = Z + i * D + D / 2;
+		for (int32 s = -1; s <= 1; s += 2)
+		{
+			if (bRidgeAlongX) { LogY(X + s * Len / 2, Y, ZL, L, D, Tint3(i, 5 + s)); }
+			else { LogX(X, Y + s * Len / 2, ZL, L, D, Tint3(i, 5 + s)); }
+		}
+	}
+	// скаты из досок: каждая доска своего оттенка
+	const float Half = Span / 2 + Ov;
+	const float Angle = FMath::RadiansToDegrees(FMath::Atan2(Rise, Span / 2));
+	const float Slope = Half / FMath::Cos(FMath::DegreesToRadians(Angle));
+	const float PlankW = 36.f;
+	const int32 Planks = FMath::Max(1, FMath::RoundToInt((Len + Ov * 2) / PlankW));
+	const float Step = (Len + Ov * 2) / Planks;
+	const float ZMid = Z + Rise - Half * FMath::Tan(FMath::DegreesToRadians(Angle)) / 2 + 12;
+	for (int32 i = 0; i < Planks; ++i)
+	{
+		const float Along = -(Len / 2 + Ov) + Step * (i + 0.5f);
+		for (int32 s = -1; s <= 1; s += 2)
+		{
+			const TCHAR* M = PlankTints[Tint3(i, 9 + s)];
+			if (bRidgeAlongX)
+			{
+				PartAt(CubeMesh, FVector(X + Along, Y + s * Half / 2, ZMid), FVector(Step - 3, Slope, 10), FRotator(0, 0, s * Angle), M);
+			}
+			else
+			{
+				PartAt(CubeMesh, FVector(X + s * Half / 2, Y + Along, ZMid), FVector(Slope, Step - 3, 10), FRotator(-s * Angle, 0, 0), M);
+			}
+		}
+	}
+	// охлупень: бревно по коньку
+	if (bRidgeAlongX) { LogX(X, Y, Z + Rise + 16, Len + Ov * 2 + 20, 22, 1); }
+	else { LogY(X, Y, Z + Rise + 16, Len + Ov * 2 + 20, 22, 1); }
+}
+
 void AKPCastleActor::Box(float X, float Y, float Z, float SX, float SY, float SZ, const TCHAR* Material)
 {
 	Part(CubeMesh, FVector(X, Y, Z), FVector(SX, SY, SZ), Material);
@@ -185,50 +275,68 @@ void AKPCastleActor::BuildOne(const FKPBuilding& B)
 
 	if (B.Type == TEXT("farm"))
 	{
-		Box(X, Y, 6, 340, 340, 20, TEXT("field"));
-		Box(X + 110, Y + 110, 6, 110, 110, 120 * K, TEXT("wood"));
-		Top = 126 * K;
+		// полоса ржи со снопами и сарай для молотьбы
+		Box(X - 40, Y, 6, 230, 340, 26, TEXT("field"));
+		for (int32 i = 0; i < 4; ++i)
+		{
+			Cone(X - 100 + (i % 2) * 110, Y - 110 + (i / 2) * 200 + (i % 2) * 40, 30, 46, 70, TEXT("thatch"));
+		}
+		const float W = LogWalls(X + 125, Y + 60, 6, 90, 170, 80 * K);
+		Gable(X + 125, Y + 60, W, 90, 170, 60, false);
+		Top = W + 80;
 	}
 	else if (B.Type == TEXT("mill"))
 	{
-		Cyl(X, Y, 6, 200, 320 * K, TEXT("plaster"));
-		Cone(X, Y, 6 + 320 * K, 240, 140, TEXT("roof_dark"));
-		Box(X - 110, Y, 6 + 320 * K - 90, 10, 360, 40, TEXT("wood"));
-		Box(X - 110, Y, 6 + 320 * K - 250, 10, 40, 360, TEXT("wood"));
-		Top = 470 * K;
+		// мельница-столбовка: сруб, шатёр и крылья
+		const float W = LogWalls(X, Y, 6, 190, 190, 280 * K);
+		Cone(X, Y, W, 300, 170, TEXT("plank_c"));
+		Box(X + 118, Y, W - 90, 12, 380, 34, TEXT("plank_a"));
+		Box(X + 118, Y, W - 263, 12, 34, 380, TEXT("plank_a"));
+		Cyl(X + 110, Y, W - 90, 26, 26, TEXT("log_dark"));
+		Top = W + 180;
 	}
 	else if (B.Type == TEXT("bakery"))
 	{
-		Box(X, Y, 6, 280, 240, 180 * K, TEXT("plaster"));
-		Box(X, Y, 6 + 180 * K, 300, 260, 60, TEXT("roof_red"));
-		Cyl(X + 60, Y + 80, 6 + 180 * K, 50, 160, TEXT("stone_dark"));
-		Top = 180 * K + 170;
+		// пекарня: изба и большая белёная печная труба
+		const float W = LogWalls(X, Y - 20, 6, 230, 250, 130 * K);
+		Gable(X, Y - 20, W, 230, 250, 120, true);
+		Cyl(X - 40, Y + 60, 6, 80, W + 150, TEXT("plaster"));
+		Cone(X - 40, Y + 60, W + 156, 100, 50, TEXT("plank_c"));
+		Top = W + 210;
 	}
 	else if (B.Type == TEXT("warehouse"))
 	{
-		Box(X, Y, 6, 340, 260, 220 * K, TEXT("wood"));
-		Box(X, Y, 6 + 220 * K, 360, 280, 50, TEXT("roof_dark"));
-		Top = 220 * K + 60;
+		// склад: длинный амбар с широкими воротами
+		const float W = LogWalls(X, Y, 6, 250, 320, 170 * K);
+		Gable(X, Y, W, 250, 320, 110, false);
+		Box(X + 128, Y, 6, 10, 130, 140, TEXT("plank_c"));
+		Top = W + 120;
 	}
 	else if (B.Type == TEXT("house"))
 	{
-		Box(X, Y, 6, 240, 240, 200 * K, TEXT("plaster"));
-		Cone(X, Y, 6 + 200 * K, 340, 170, TEXT("roof_red"));
-		Top = 200 * K + 180;
+		// изба с крыльцом и трубой
+		const float W = LogWalls(X - 20, Y, 6, 210, 250, 130 * K);
+		Gable(X - 20, Y, W, 210, 250, 130, true);
+		Box(X + 115, Y + 60, 6, 70, 90, 40, TEXT("plank_a"));
+		Box(X + 115, Y + 60, 150, 90, 110, 10, TEXT("plank_b"));
+		Cyl(X + 145, Y + 20, 40, 12, 112, TEXT("log_b"));
+		Cyl(X + 145, Y + 100, 40, 12, 112, TEXT("log_b"));
+		Box(X - 60, Y - 50, W + 60, 34, 34, 120, TEXT("stone_dark"));
+		Top = W + 150;
 	}
 	else if (B.Type == TEXT("barracks"))
 	{
-		Box(X, Y, 6, 340, 300, 240 * K, TEXT("stone"));
-		Box(X, Y, 6 + 240 * K, 360, 320, 30, TEXT("stone_dark"));
-		Cyl(X + 140, Y - 120, 36 + 240 * K, 8, 200, TEXT("wood"));
-		Box(X + 140, Y - 80, 176 + 240 * K, 4, 80, 50, TEXT("flag"));
-		Top = 240 * K + 240;
+		// казарма: длинный сруб и стяг
+		const float W = LogWalls(X, Y, 6, 320, 220, 180 * K);
+		Gable(X, Y, W, 320, 220, 110, true);
+		Cyl(X + 150, Y - 150, 6, 10, W + 200, TEXT("log_c"));
+		Box(X + 150, Y - 110, W + 140, 4, 80, 50, TEXT("flag"));
+		Top = W + 210;
 	}
 	else
 	{
-		// Незнакомая постройка: сервер знает больше клиента, покажем хотя бы короб.
-		Box(X, Y, 6, 260, 260, 200 * K, TEXT("stone"));
-		Top = 200 * K;
+		// Незнакомая постройка: сервер знает больше клиента, покажем хотя бы сруб.
+		Top = LogWalls(X, Y, 6, 240, 240, 180 * K);
 	}
 
 	LevelPips(X, Y, B.Level);
@@ -258,21 +366,48 @@ void AKPCastleActor::BuildWalls(int32 WallLevel, int32 GateLevel, bool bWallUp, 
 	}
 	PartOwnerId = WallId;
 
-	Box(-Half, 0, 0, WallT, Half * 2, WallH, TEXT("stone"));
-	Box(0, -Half, 0, Half * 2, WallT, WallH, TEXT("stone"));
-	Box(0, Half, 0, Half * 2, WallT, WallH, TEXT("stone"));
-	Box(Half, -(Gap / 2 + Seg / 2), 0, WallT, Seg, WallH, TEXT("stone"));
-	Box(Half, (Gap / 2 + Seg / 2), 0, WallT, Seg, WallH, TEXT("stone"));
+	// Стена-городня: венцы из длинных брёвен и тесовая кровля боевого хода.
+	const float LD = 42.f;
+	const int32 Rows = FMath::Max(3, FMath::RoundToInt(WallH / LD));
+	auto WallAlongY = [&](float WX, float WY, float Len)
+	{
+		for (int32 i = 0; i < Rows; ++i)
+		{
+			LogY(WX - 30, WY, LD / 2 + i * LD, Len, LD, Tint3(i, (int32)WX + 11));
+			LogY(WX + 30, WY, LD / 2 + i * LD, Len, LD, Tint3(i, (int32)WX + 12));
+		}
+		Box(WX, WY, 0, 40, Len, Rows * LD, TEXT("log_dark"));
+		Gable(WX, WY, Rows * LD + 40, 150, Len - 60, 46, false, 23);
+		Box(WX, WY, Rows * LD, 110, Len, 8, TEXT("plank_c"));
+	};
+	auto WallAlongX = [&](float WX, float WY, float Len)
+	{
+		for (int32 i = 0; i < Rows; ++i)
+		{
+			LogX(WX, WY - 30, LD / 2 + i * LD, Len, LD, Tint3(i, (int32)WY + 13));
+			LogX(WX, WY + 30, LD / 2 + i * LD, Len, LD, Tint3(i, (int32)WY + 14));
+		}
+		Box(WX, WY, 0, Len, 40, Rows * LD, TEXT("log_dark"));
+		Gable(WX, WY, Rows * LD + 40, Len - 60, 150, 46, true, 23);
+		Box(WX, WY, Rows * LD, Len, 110, 8, TEXT("plank_c"));
+	};
+	WallAlongY(-Half, 0, Half * 2);
+	WallAlongX(0, -Half, Half * 2);
+	WallAlongX(0, Half, Half * 2);
+	WallAlongY(Half, -(Gap / 2 + Seg / 2), Seg);
+	WallAlongY(Half, (Gap / 2 + Seg / 2), Seg);
 
+	// Угловые башни-срубы под шатром.
 	for (int32 sx = -1; sx <= 1; sx += 2)
 	{
 		for (int32 sy = -1; sy <= 1; sy += 2)
 		{
-			Cyl(sx * Half, sy * Half, 0, 360, WallH + 200, TEXT("stone_dark"));
-			Cone(sx * Half, sy * Half, WallH + 200, 420, 260, TEXT("roof_dark"));
+			const float TW = LogWalls(sx * Half, sy * Half, 0, 300, 300, WallH + 260, LD);
+			Box(sx * Half, sy * Half, TW - 10, 380, 380, 14, TEXT("plank_c"));
+			Cone(sx * Half, sy * Half, TW, 470, 300, TEXT("plank_c"));
 			if (bWallUp)
 			{
-				Scaffold(sx * Half, sy * Half, 210, WallH + 260);
+				Scaffold(sx * Half, sy * Half, 230, TW + 120);
 			}
 		}
 	}
@@ -283,15 +418,14 @@ void AKPCastleActor::BuildWalls(int32 WallLevel, int32 GateLevel, bool bWallUp, 
 	}
 	PartOwnerId = GateId;
 	const float GateH = 340 * LevelScale(GateLevel);
-	for (int32 s = -1; s <= 1; s += 2)
-	{
-		Cyl(Half, s * (Gap / 2 + 110), 0, 260, GateH + 160, TEXT("stone_dark"));
-	}
-	Box(Half, 0, GateH, WallT + 40, Gap, 130, TEXT("stone_dark"));
-	Box(Half + 40, 0, 0, 20, Gap - 40, GateH - 20, TEXT("wood"));
+	// Воротная башня: широкий сруб, проём со створками, шатёр.
+	const float GW = LogWalls(Half, 0, 0, 340, Gap + 60, GateH + 300, LD);
+	Gable(Half, 0, GW, 340, Gap + 60, 200, false, LD);
+	Box(Half + 176, 0, 0, 14, 300, GateH - 40, TEXT("plank_a"));
+	Box(Half + 180, 0, 0, 10, 12, GateH - 40, TEXT("log_dark"));
 	if (bGateUp)
 	{
-		Scaffold(Half + 120, 0, 240, GateH + 200);
+		Scaffold(Half + 40, 0, 330, GW + 120);
 	}
 	if (GateId == SelectedId && !GateId.IsEmpty())
 	{

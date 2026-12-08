@@ -1,0 +1,16 @@
+{
+  "name": "kamenny-predel",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Каменный Предел: сервер одного замка и пульт на телефоне (срез)",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/server/main.js",
+    "test": "node --test test/*.test.js",
+    "demo": "node tools/build-demo.js"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

@@ -67,12 +67,16 @@ def cyl(cx, cy, z0, d, h, mat, folder, label):
 def cone(cx, cy, z0, d, h, mat, folder, label):
     return shape("cone", (cx, cy, z0 + h / 2), (d, d, h), mat, folder, label)
 
+LABELS = False  # шрифт надписей в сцене не знает кириллицы; подписи появятся позже как часть экрана игры
+
 def label3d(text, x, y, z, folder):
-    t = actors.spawn_actor_from_class(unreal.TextRenderActor, unreal.Vector(x, y, z), unreal.Rotator(0, 0, 0))
+    if not LABELS:
+        return None
+    t = actors.spawn_actor_from_class(unreal.TextRenderActor, unreal.Vector(x, y, z), unreal.Rotator(0, 30, -28))  # лицом к камере обзора
     c = t.text_render
     c.set_editor_property("text", text)
     c.set_editor_property("horizontal_alignment", unreal.HorizTextAligment.EHTA_CENTER)
-    c.set_editor_property("world_size", 60.0)
+    c.set_editor_property("world_size", 110.0)
     c.set_editor_property("text_render_color", unreal.Color(255, 245, 220, 255))
     t.set_folder_path(folder)
     t.set_actor_label(f"Надпись {text}")
@@ -141,7 +145,7 @@ for kind, gx, gy in START_BUILDINGS:
 
 # ---------- стена, башни, ворота ----------
 half = GRID_W * CELL / 2 + 200
-WALL_H, WALL_T = 450, 120
+WALL_H, WALL_T = 340, 120
 f = "Стена"
 box(-half, 0, 0, WALL_T, half * 2, WALL_H, "stone", f, "Стена северная")
 box(0, -half, 0, half * 2, WALL_T, WALL_H, "stone", f, "Стена западная")
@@ -151,20 +155,21 @@ seg = half - gap / 2
 box(half, -(gap / 2 + seg / 2), 0, WALL_T, seg, WALL_H, "stone", f, "Стена южная 1")
 box(half, (gap / 2 + seg / 2), 0, WALL_T, seg, WALL_H, "stone", f, "Стена южная 2")
 for i, (tx, ty) in enumerate([(-half, -half), (-half, half), (half, -half), (half, half)]):
-    cyl(tx, ty, 0, 360, 650, "stone_dark", "Стена/Башни", f"Башня {i + 1}")
-    cone(tx, ty, 650, 420, 260, "roof_dark", "Стена/Башни", f"Крыша башни {i + 1}")
+    cyl(tx, ty, 0, 360, 540, "stone_dark", "Стена/Башни", f"Башня {i + 1}")
+    cone(tx, ty, 540, 420, 260, "roof_dark", "Стена/Башни", f"Крыша башни {i + 1}")
 fg = "Стена/Ворота"
 for s in (-1, 1):
-    cyl(half, s * (gap / 2 + 110), 0, 260, 620, "stone_dark", fg, f"Надвратная башня {s}")
-box(half, 0, 450, WALL_T + 40, gap, 170, "stone_dark", fg, "Арка")
-box(half + 40, 0, 0, 20, gap - 40, 420, "wood", fg, "Створки")
-label3d(NAMES["gate"], half + 200, 0, 700, fg)
+    cyl(half, s * (gap / 2 + 110), 0, 260, 500, "stone_dark", fg, f"Надвратная башня {s}")
+box(half, 0, 340, WALL_T + 40, gap, 130, "stone_dark", fg, "Арка")
+box(half + 40, 0, 0, 20, gap - 40, 320, "wood", fg, "Створки")
+label3d(NAMES["gate"], half + 200, 0, 560, fg)
 
 # ---------- свет и небо ----------
 sun = actors.spawn_actor_from_class(unreal.DirectionalLight, unreal.Vector(0, 0, 3000), unreal.Rotator(0, -40, -50))
 sun.set_folder_path("Свет"); sun.set_actor_label("Солнце")
 lc = sun.get_component_by_class(unreal.DirectionalLightComponent)
-lc.set_editor_property("intensity", 8.0)
+lc.set_editor_property("mobility", unreal.ComponentMobility.MOVABLE)  # живой свет: без пометок Preview
+lc.set_editor_property("intensity", 6.0)
 lc.set_editor_property("atmosphere_sun_light", True)
 sky = actors.spawn_actor_from_class(unreal.SkyAtmosphere, unreal.Vector(0, 0, 0))
 sky.set_folder_path("Свет"); sky.set_actor_label("Небо")
@@ -175,12 +180,12 @@ slc.set_editor_property("real_time_capture", True)
 slc.set_editor_property("mobility", unreal.ComponentMobility.MOVABLE)
 fog = actors.spawn_actor_from_class(unreal.ExponentialHeightFog, unreal.Vector(0, 0, 0))
 fog.set_folder_path("Свет"); fog.set_actor_label("Дымка")
-fog.get_component_by_class(unreal.ExponentialHeightFogComponent).set_editor_property("fog_density", 0.004)
+fog.get_component_by_class(unreal.ExponentialHeightFogComponent).set_editor_property("fog_density", 0.002)
 
 # ---------- точка обзора ----------
 # Камера стоит снаружи, со стороны ворот, сверху под углом — так, как игрок будет смотреть на замок.
-view_loc = unreal.Vector(3400, -1800, 2600)
-view_rot = unreal.Rotator(0, -32, 152)   # (roll, pitch, yaw)
+view_loc = unreal.Vector(2700, -1450, 2100)
+view_rot = unreal.Rotator(0, -34, 152)   # (roll, pitch, yaw)
 ps = actors.spawn_actor_from_class(unreal.PlayerStart, view_loc, view_rot)
 ps.set_actor_label("Точка входа")
 cam = actors.spawn_actor_from_class(unreal.CameraActor, view_loc, view_rot)

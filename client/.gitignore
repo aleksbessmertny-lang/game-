@@ -4,3 +4,4 @@ Saved/
 DerivedDataCache/
 .vs/
 *.xcworkspace
+__pycache__/

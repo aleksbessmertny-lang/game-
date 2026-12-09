@@ -6,12 +6,13 @@ bpy.ops.wm.read_factory_settings(use_empty=True)
 import kp_build as kp
 from mathutils import Vector
 
-LOGS = [kp.wood_material("kp_log_a", (0.33, 0.25, 0.18), 11),
-        kp.wood_material("kp_log_b", (0.38, 0.30, 0.22), 21),
-        kp.wood_material("kp_log_c", (0.28, 0.22, 0.17), 31)]
-PLANKS = [kp.wood_material("kp_plank_a", (0.36, 0.32, 0.27), 41, grey=0.7),
-          kp.wood_material("kp_plank_b", (0.30, 0.27, 0.23), 51, grey=0.7)]
-STONE = kp.stone_material("kp_stone", (0.42, 0.40, 0.37), 61)
+# Дерево и камень — настоящие фактуры (Poly Haven, CC0), каждая в нескольких оттенках.
+LOGS = [kp.photo_material("kp_log_a", "rough_wood", (1.00, 0.86, 0.70)),
+        kp.photo_material("kp_log_b", "rough_wood", (1.15, 1.00, 0.84)),
+        kp.photo_material("kp_log_c", "rough_wood", (0.80, 0.70, 0.60))]
+PLANKS = [kp.photo_material("kp_plank_a", "rough_wood", (1.10, 1.05, 1.00), grey=0.6),
+          kp.photo_material("kp_plank_b", "rough_wood", (0.85, 0.82, 0.80), grey=0.6)]
+STONE = kp.photo_material("kp_stone", "rustic_stone_wall_02", rough=0.95)
 DARK = kp.flat_material("kp_dark", (0.03, 0.03, 0.035), 0.3)
 
 b = kp.Builder(seed=6)

@@ -18,7 +18,7 @@ NAMES = {"farm": "Ферма", "mill": "Мельница", "bakery": "Пекар
          "house": "Дом", "barracks": "Казарма", "gate": "Ворота"}
 
 COLORS = {
-    "grass": (0.10, 0.14, 0.05), "tile": (0.17, 0.14, 0.09), "tile_dark": (0.13, 0.15, 0.06),
+    "grass": (0.10, 0.14, 0.05), "tile": (0.17, 0.14, 0.09), "tile_dark": (0.06, 0.05, 0.035),
     "log_a": (0.24, 0.16, 0.10), "log_b": (0.29, 0.21, 0.14), "log_c": (0.19, 0.14, 0.10), "log_dark": (0.05, 0.04, 0.03),
     "plank_a": (0.22, 0.20, 0.17), "plank_b": (0.27, 0.25, 0.22), "plank_c": (0.18, 0.16, 0.14), "thatch": (0.55, 0.42, 0.16),
     "stone": (0.42, 0.40, 0.37), "stone_dark": (0.28, 0.27, 0.25), "wood": (0.35, 0.20, 0.09),
@@ -100,17 +100,73 @@ if eal.does_asset_exist(MAP):
 else:
     levels.new_level(MAP)
 
-# ---------- земля и клетки ----------
-shape("plane", (0, 0, 0), (12000, 12000, 1), "grass", "Земля", "Луг")
-for gx in range(GRID_W):
-    for gy in range(GRID_H):
-        cx, cy = cell_center(gx, gy)
-        m = "tile" if (gx + gy) % 2 == 0 else "tile_dark"
-        box(cx, cy, 0, CELL - 16, CELL - 16, 6, m, "Земля/Клетки", f"Клетка {gx},{gy}")
+# ---------- земля ----------
+# Трава луга и утоптанный двор — снятые с натуры фактуры Poly Haven (CC0) из client/Models/textures.
+import os
+CLIENT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+mel = unreal.MaterialEditingLibrary
+
+def import_texture(source, kind):
+    name = f"T_{source}_{kind}"
+    path = f"/Game/Textures/{name}"
+    if not eal.does_asset_exist(path):
+        task = unreal.AssetImportTask()
+        task.set_editor_property("filename", os.path.join(CLIENT_DIR, "Models", "textures", f"{source}_{kind}.jpg"))
+        task.set_editor_property("destination_path", "/Game/Textures")
+        task.set_editor_property("destination_name", name)
+        task.set_editor_property("automated", True)
+        task.set_editor_property("save", True)
+        assets.import_asset_tasks([task])
+    tex = unreal.load_asset(path)
+    if kind == "nor":
+        tex.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_NORMALMAP)
+        tex.set_editor_property("srgb", False)
+        tex.set_editor_property("flip_green_channel", True)   # у Poly Haven нормали в записи OpenGL
+        eal.save_loaded_asset(tex)
+    return tex
+
+def ground_material(name, source, tiling, tint=(1, 1, 1)):
+    path = f"{MAT_DIR}/{name}"
+    if eal.does_asset_exist(path):
+        eal.delete_asset(path)
+    mat = assets.create_asset(name, MAT_DIR, unreal.Material, unreal.MaterialFactoryNew())
+    uv = mel.create_material_expression(mat, unreal.MaterialExpressionTextureCoordinate, -900, 0)
+    uv.set_editor_property("u_tiling", tiling); uv.set_editor_property("v_tiling", tiling)
+    col = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -600, -100)
+    col.set_editor_property("texture", import_texture(source, "diff"))
+    mel.connect_material_expressions(uv, "", col, "UVs")
+    tintc = mel.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -600, -300)
+    tintc.set_editor_property("constant", unreal.LinearColor(tint[0], tint[1], tint[2], 1))
+    mul = mel.create_material_expression(mat, unreal.MaterialExpressionMultiply, -300, -200)
+    mel.connect_material_expressions(col, "RGB", mul, "A")
+    mel.connect_material_expressions(tintc, "", mul, "B")
+    mel.connect_material_property(mul, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    nor = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -600, 200)
+    nor.set_editor_property("texture", import_texture(source, "nor"))
+    nor.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
+    mel.connect_material_expressions(uv, "", nor, "UVs")
+    mel.connect_material_property(nor, "RGB", unreal.MaterialProperty.MP_NORMAL)
+    rough = mel.create_material_expression(mat, unreal.MaterialExpressionConstant, -300, 100)
+    rough.set_editor_property("r", 0.95)
+    mel.connect_material_property(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    mel.recompile_material(mat)
+    eal.save_loaded_asset(mat)
+    return mat
+
+MATS["grass_photo"] = ground_material("M_Grass", "forrest_ground_01", 40.0, (0.75, 0.85, 0.6))
+MATS["yard_photo"] = ground_material("M_Yard", "brown_mud_02", 7.0, (0.9, 0.85, 0.8))
+
+shape("plane", (0, 0, 0), (12000, 12000, 1), "grass_photo", "Земля", "Луг")
+yard = GRID_W * CELL + 280
+box(0, 0, 0, yard, yard, 6, "yard_photo", "Земля", "Двор")
+# тонкие борозды между клетками: по ним читается сетка, на которой стоят постройки
+for i in range(GRID_W + 1):
+    o = -GRID_W * CELL / 2 + i * CELL
+    box(o, 0, 0, 5, GRID_W * CELL, 7.5, "tile_dark", "Земля/Клетки", f"Борозда X {i}")
+    box(0, o, 0, GRID_H * CELL, 5, 7.5, "tile_dark", "Земля/Клетки", f"Борозда Y {i}")
 
 # ---------- модели из Blender ----------
 # Модели делает Blender по скриптам из client/Models (*.py -> out/*.glb); здесь они попадают в проект.
-import os
 MODELS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Models", "out")
 
 def import_model(name):
@@ -146,7 +202,7 @@ castle = actors.spawn_actor_from_class(castle_class, unreal.Vector(0, 0, 0))
 castle.set_actor_label("Замок")
 
 # ---------- свет и небо ----------
-sun = actors.spawn_actor_from_class(unreal.DirectionalLight, unreal.Vector(0, 0, 3000), unreal.Rotator(0, -40, -50))
+sun = actors.spawn_actor_from_class(unreal.DirectionalLight, unreal.Vector(0, 0, 3000), unreal.Rotator(0, -42, 105))  # солнце слева от камеры: стены, обращённые к игроку, освещены
 sun.set_folder_path("Свет"); sun.set_actor_label("Солнце")
 lc = sun.get_component_by_class(unreal.DirectionalLightComponent)
 lc.set_editor_property("mobility", unreal.ComponentMobility.MOVABLE)  # живой свет: без пометок Preview

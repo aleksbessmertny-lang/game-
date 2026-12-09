@@ -91,6 +91,40 @@ def stone_material(name, base, seed, size=512):
                          save_image(name + "_normal", normal_from_height(0.5 * big + 0.5 * small, 6.0)), 0.95)
 
 
+PHOTO = os.path.join(HERE, "textures")   # снятые с натуры фактуры Poly Haven (лицензия CC0)
+_photo_cache = {}
+
+def _load(path):
+    if path not in _photo_cache:
+        img = bpy.data.images.load(path)
+        w, h = img.size
+        px = np.empty(w * h * 4, dtype=np.float32)
+        img.pixels.foreach_get(px)
+        _photo_cache[path] = px.reshape(h, w, 4)[::2, ::2, :3].copy()   # 2k -> 1k: для игры с высоты хватает
+        bpy.data.images.remove(img)
+    return _photo_cache[path]
+
+
+def save_jpeg(name, rgb):
+    img = save_image(name, rgb)
+    os.remove(img.filepath_raw)
+    img.filepath_raw = os.path.join(TEX, name + ".jpg")
+    img.file_format = "JPEG"
+    img.save()
+    return img
+
+
+def photo_material(name, source, tint=(1, 1, 1), grey=0.0, rough=0.85):
+    """Материал из настоящей фактуры: source — имя набора в Models/textures, tint — оттенок, grey — насколько выцвело."""
+    col = _load(os.path.join(PHOTO, source + "_diff.jpg")) ** 2.2          # файл в sRGB, считаем в линейном свете
+    lum = col.mean(axis=2, keepdims=True)
+    col = (col * (1 - grey) + lum * grey) * np.array(tint)
+    color_img = save_jpeg(name + "_color", np.clip(col, 0, 1) ** (1 / 2.2))
+    key = source + "_normal"
+    normal_img = bpy.data.images.get(key) or save_jpeg(key, _load(os.path.join(PHOTO, source + "_nor.jpg")))
+    return make_material(name, color_img, normal_img, rough)
+
+
 def flat_material(name, rgb, rough=0.6):
     img = save_image(name + "_color", np.ones((8, 8, 3)) * np.array(rgb))
     return make_material(name, img, None, rough)
@@ -112,7 +146,7 @@ class Builder:
             self.mats.append(mat)
         return self.mats.index(mat)
 
-    def log(self, p0, p1, r, mat, seg=12, rings=4, tile=1.4):
+    def log(self, p0, p1, r, mat, seg=12, rings=4, tile=1.6):
         """Бревно от p0 до p1: слегка неровное, с торцами."""
         p0 = Vector(p0); p1 = Vector(p1)
         axis = (p1 - p0); length = axis.length; axis.normalize()
@@ -140,7 +174,7 @@ class Builder:
                 uu0 = u0 + length * k / rings / tile; uu1 = u0 + length * (k + 1) / rings / tile
                 vv0 = s / seg; vv1 = (s + 1) / seg
                 for loop, uv in zip(f.loops, ((uu0, vv0), (uu0, vv1), (uu1, vv1), (uu1, vv0))):
-                    loop[self.uv].uv = uv
+                    loop[self.uv].uv = (uv[1] * 0.5, uv[0])   # волокна на фото идут вдоль V
         for ring, flip in ((ring_verts[0], True), (ring_verts[-1], False)):
             f = self.bm.faces.new(ring[::-1] if flip else ring); f.material_index = mi
             for loop, s in zip(f.loops, range(seg)):
@@ -173,7 +207,7 @@ class Builder:
                     verts.reverse(); corners.reverse()
                 f = self.bm.faces.new(verts); f.material_index = mi
                 for loop, c in zip(f.loops, corners):
-                    loop[self.uv].uv = (off[0] + c[a] * hs[a] / tile, off[1] + c[b] * hs[b] / tile)
+                    loop[self.uv].uv = (off[1] + c[b] * hs[b] / tile, off[0] + c[a] * hs[a] / tile)
 
     def finish(self, name):
         me = bpy.data.meshes.new(name)

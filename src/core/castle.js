@@ -6,15 +6,16 @@ import {
   TICK_SECONDS, TICKS_PER_HOUR, MILLI, RESOURCES, RESOURCE_NAMES, UNCAPPED, BUILDINGS, FIELD,
   TAX_PER_RESIDENT_HOUR, BREAD_PER_RESIDENT_HOUR, RESIDENTS_PER_KEEP_LEVEL, RESIDENTS_PER_HOUSE,
   HOUSES_PER_KEEP_LEVEL, KEEP_MAX_LEVEL, KEEP_NEEDS, STORAGE, BUILDERS, UNITS, TRAIN_QUEUE_PER_BARRACKS,
-  HOSPITAL, SIEGE, START, LOG_KEEP, BATTLES_KEEP, VALUE,
-  buildingCost, buildingMinutes, storageMeasure, levelFactor, unitValue, keepHours,
+  HOSPITAL, SIEGE, START, LOG_KEEP, BATTLES_KEEP, VALUE, LOOT, DEFENSE, DOCTRINE, REBUILD_HOLD_HOURS, REBUILD_HOLD_TYPES,
+  buildingCost, buildingMinutes, storageMeasure, levelFactor, unitValue, keepHours, defenseBudget, defensePoints10,
 } from './config.js';
-import { simulateBattle, RESULT_NAMES } from './battle.js';
+import { terrainOf, landAndHaul, landRows, GRASS, FOREST } from './terrain.js';
+import { simulateBattle, RESULT_NAMES, SIDES } from './battle.js';
 import { UNIT_TYPES } from './units.js';
 import { hashString } from './rng.js';
 
 // Меняется, когда устройство замка меняется так, что старые сохранения не годятся.
-export const CASTLE_VERSION = 3;
+export const CASTLE_VERSION = 4;
 
 const BUFFER_HOURS = 4; // [задано заново] сколько часов выработки здание держит у себя до сбора
 const LAND_FROM = (FIELD.size - FIELD.landStart) / 2;
@@ -44,6 +45,11 @@ export function newCastle(id, name) {
     siege: { n: 0, nextTick: SIEGE.firstAfterHours * TICKS_PER_HOUR, warned: false },
     battles: [],
     log: [],
+    layoutRev: 1,
+    effRev: 0,
+    eff: {},
+    holdPending: false,
+    drafts: [null, null, null],
   };
   for (const r of RESOURCES) state.storage[r] = (START.storage[r] || 0) * MILLI;
   const c = FIELD.size / 2 - 2;
@@ -59,7 +65,48 @@ function nextId(state, prefix) {
 function addBuilding(state, type, level, x, y) {
   const b = { id: nextId(state, 'b'), type, level, x, y, buffer: 0, acc: 0 };
   state.buildings.push(b);
+  touchLayout(state, type);
   return b;
+}
+
+// Планировка изменилась: угодья и подвоз пересчитаются при следующем обращении.
+function touchLayout(state, type) {
+  state.layoutRev += 1;
+  if (REBUILD_HOLD_TYPES.has(type)) state.holdPending = true;
+}
+
+/**
+ * Множители угодий и подвоза по зданиям. После перестройки стен, ворот, дорог и складов
+ * восемь часов действует худшее из старого и нового значения — держать «мирную» и
+ * «осадную» раскладки по таймеру бессмысленно.
+ */
+function ensureEff(state) {
+  if (state.effRev === state.layoutRev) return;
+  const fresh = landAndHaul(state.id, state.buildings);
+  const next = {};
+  for (const [id, e] of fresh) {
+    const pct = Math.floor((e.land * e.haul) / 100);
+    const prev = state.eff[id];
+    const entry = { land: e.land, haul: e.haul, steps: e.steps, pct };
+    if (prev) {
+      const prevHold = prev.hold && prev.hold.until > state.tick ? prev.hold : null;
+      const prevEff = prevHold ? Math.min(prev.pct, prevHold.pct) : prev.pct;
+      if (state.holdPending && pct > prevEff) entry.hold = { pct: prevEff, until: state.tick + REBUILD_HOLD_HOURS * TICKS_PER_HOUR };
+      else if (prevHold && prevHold.pct < pct) entry.hold = prevHold;
+    }
+    next[id] = entry;
+  }
+  state.eff = next;
+  state.effRev = state.layoutRev;
+  state.holdPending = false;
+}
+
+/** Доля выработки здания в процентах: угодья × подвоз, с учётом задержки и простоя. */
+function effPct(state, b) {
+  if (b.idleUntil && b.idleUntil > state.tick) return 0;
+  const e = state.eff[b.id];
+  if (!e) return 100;
+  return e.hold && e.hold.until > state.tick ? Math.min(e.pct, e.hold.pct) : e.pct;
 }
 
 // ---------- величины замка ----------
@@ -139,9 +186,14 @@ function breadNeedPerHour(state) {
 }
 
 /** Выработка здания в тысячных долях в час при данном числе работников. */
-function outputMilliPerHour(b, workers) {
+function outputMilliPerHour(b, workers, pct = 100) {
   const def = BUILDINGS[b.type];
-  return Math.round(def.perWorkerHour * workers * levelFactor(b.level) * MILLI);
+  return Math.round((def.perWorkerHour * workers * levelFactor(b.level) * MILLI * pct) / 100);
+}
+
+/** Оборонные очки: занято и бюджет, в десятых долях. */
+export function defenseUsed10(state) {
+  return state.buildings.reduce((s, b) => s + defensePoints10(b.type, Math.max(1, b.level)), 0);
 }
 
 function bufferCap(b) {
@@ -204,6 +256,7 @@ function stepBuild(state, events) {
     if (q.endTick === null || state.tick < q.endTick) continue;
     const b = state.buildings.find((x) => x.id === q.buildingId);
     b.level = q.toLevel;
+    touchLayout(state, b.type);
     state.queue.splice(i, 1);
     i -= 1;
     const what = b.type === 'keep' ? `Главный замок: ${b.level}-й уровень` : q.toLevel === 1
@@ -229,11 +282,12 @@ function stepEconomy(state) {
   addToStorage(state, 'gold', drip(state.acc, 'tax', residents(state) * TAX_PER_RESIDENT_HOUR * MILLI));
 
   // Производство.
+  ensureEff(state);
   const { jobs } = assignWorkers(state);
   for (const b of state.buildings) {
     const def = BUILDINGS[b.type];
     if (!def.produces || b.level === 0) continue;
-    const made = drip(b, 'acc', outputMilliPerHour(b, jobs.get(b.id) || 0));
+    const made = drip(b, 'acc', outputMilliPerHour(b, jobs.get(b.id) || 0, effPct(state, b)));
     if (made === 0) continue;
     const room = bufferCap(b) - b.buffer;
     let amount = Math.min(made, Math.max(0, room));
@@ -288,60 +342,111 @@ function trainTicks(state, unit) {
 
 function stepSiege(state, events) {
   const s = state.siege;
-  if (!s.warned && state.tick >= s.nextTick - ticks(SIEGE.warnMinutes)) {
-    s.warned = true;
-    log(state, events, 'raid_warning', 'К замку идёт осада', { raidTick: s.nextTick, attackers: siegeSize(state), threat: state.threat });
-  }
+  if (!s.warned && state.tick >= s.nextTick - ticks(SIEGE.warnMinutes)) warnSiege(state, events);
   if (state.tick >= s.nextTick) {
     runSiege(state, events);
     s.n += 1;
     s.nextTick = state.tick + SIEGE.everyHours * TICKS_PER_HOUR;
     s.warned = false;
+    s.layout = null;
   }
+}
+
+// Предупреждение об осаде. Оборона, изменённая после него, вступит в силу после боя:
+// бой идёт по планировке, какой она была в этот миг. Приказы башен можно менять всегда.
+function warnSiege(state, events) {
+  const s = state.siege;
+  s.warned = true;
+  s.layout = battleLayout(state);
+  const d = doctrineAt(state.tick);
+  log(state, events, 'raid_warning', `К замку идёт осада: ${d.name.toLowerCase()}`, {
+    raidTick: s.nextTick, attackers: siegeSize(state), threat: state.threat, doctrine: d.key, side: d.side,
+  });
 }
 
 export function siegePower(state) {
   return state.threat * SIEGE.powerPerThreat;
 }
 
-/** Состав осады из угрозы [задано заново]. */
-export function siegeArmy(threat) {
+/** Доктрина осад на данный шаг: состав и сторона удара из расписания по зерну. */
+export function doctrineAt(tick) {
+  const n = Math.floor(tick / (DOCTRINE.days * 24 * TICKS_PER_HOUR));
+  const h = hashString(`doctrine:${n}`);
+  const d = DOCTRINE.list[h % DOCTRINE.list.length];
+  return { ...d, n, side: SIDES[(h >>> 8) % 4] };
+}
+
+/** Состав осады из угрозы и доктрины. Сила от доктрины не зависит, меняются только доли. */
+export function siegeArmy(threat, doctrine = DOCTRINE.list[0]) {
   const power = threat * SIEGE.powerPerThreat;
   const army = { spearman: 0, archer: 0, knight: 0, ram: 0 };
   let left = power;
   if (threat >= SIEGE.ramEveryThreat) {
-    army.ram = Math.floor(threat / SIEGE.ramEveryThreat);
+    const maxRams = Math.floor((power * 0.4) / UNITS.ram.power);
+    army.ram = Math.min(maxRams, Math.floor(threat / SIEGE.ramEveryThreat) * doctrine.rams);
     left -= army.ram * UNITS.ram.power;
   }
-  const mix = threat >= SIEGE.knightsFromThreat ? SIEGE.mix : { spearman: SIEGE.mix.spearman + SIEGE.mix.knight, archer: SIEGE.mix.archer };
+  let mix = doctrine.mix;
+  if (threat < SIEGE.knightsFromThreat) mix = { spearman: mix.spearman + mix.knight, archer: mix.archer };
   for (const [t, share] of Object.entries(mix)) army[t] = Math.floor((left * share) / UNITS[t].power);
   if (army.spearman + army.archer + army.knight === 0) army.spearman = 1;
   return army;
 }
 
 function siegeSize(state) {
-  return Object.values(siegeArmy(state.threat)).reduce((a, b) => a + b, 0);
+  return Object.values(siegeArmy(state.threat, doctrineAt(state.tick))).reduce((a, b) => a + b, 0);
 }
 
 /** Снимок своей земли для боя: постройки с координатами от края своей земли. */
 export function battleLayout(state) {
   return state.buildings
     .filter((b) => b.level > 0)
-    .map((b) => ({ id: b.id, type: b.type, x: b.x - LAND_FROM, y: b.y - LAND_FROM, size: BUILDINGS[b.type].size, level: b.level }));
+    .map((b) => {
+      const o = { id: b.id, type: b.type, x: b.x - LAND_FROM, y: b.y - LAND_FROM, size: BUILDINGS[b.type].size, level: b.level };
+      if (b.type === 'tower' && b.order) o.order = { ...b.order };
+      return o;
+    });
+}
+
+// Приказы башен берутся свежие, даже если планировка снята раньше.
+function withLiveOrders(state, layout) {
+  return layout.map((s) => {
+    if (s.type !== 'tower') return s;
+    const b = state.buildings.find((x) => x.id === s.id);
+    return b?.order ? { ...s, order: { ...b.order } } : s;
+  });
+}
+
+/**
+ * Глубина пролома G: какая доля запаса лежала в точках, до которых дошёл враг.
+ * 40% запаса в главном замке, остальное в складах по их вместимости.
+ */
+export function reachOf(structures, destroyedIds) {
+  const gone = new Set(destroyedIds);
+  const stores = structures.filter((s) => s.type === 'warehouse');
+  const total = stores.reduce((a, s) => a + levelFactor(s.level), 0);
+  const keep = structures.find((s) => s.type === 'keep');
+  let g = 0;
+  if (gone.has(keep.id)) g += stores.length ? LOOT.keepShare : 1;
+  for (const s of stores) if (gone.has(s.id)) g += ((1 - LOOT.keepShare) * levelFactor(s.level)) / total;
+  return Math.round(g * 100) / 100;
 }
 
 function runSiege(state, events) {
   const n = state.siege.n;
-  const enemy = siegeArmy(state.threat);
+  const doctrine = doctrineAt(state.tick);
+  const enemy = siegeArmy(state.threat, doctrine);
   const enemyPower = siegePower(state);
-  const garrisonPower = armyPower(state);
-  const defenders = { ...state.army };
+  const structures = withLiveOrders(state, state.siege.layout || battleLayout(state));
+  const defensePower = structures.reduce((a, s) => a + defensePoints10(s.type, s.level), 0) / 10;
+  const garrisonPower = armyPower(state) + DEFENSE.structureCredit * defensePower;
   const record = simulateBattle({
     seed: hashString(`${state.id}:${n}`),
+    side: doctrine.side,
     land: FIELD.landStart,
-    structures: battleLayout(state),
+    structures,
     attackers: enemy,
-    defenders,
+    defenders: { ...state.army },
     hungry: state.hungry.army,
   });
   // Павшие: 60% попадают в лазарет, если есть места [пример]. Таран в замке не воюет.
@@ -355,34 +460,115 @@ function runSiege(state, events) {
     if (w) woundedNow[t] = w;
   }
 
+  // Добыча по глубине пролома: враг уносит только из тех складов, до которых дошёл.
+  const reach = LOOT.byReach ? reachOf(structures, record.destroyed) : record.result === 'sacked' ? 1 : 0;
   const loot = {};
-  let reward = 0;
-  const before = state.threat;
-  if (record.result === 'sacked') {
+  if (reach > 0) {
     const prot = protectedAmount(state);
     for (const r of RESOURCES) {
       if (UNCAPPED.has(r)) continue;
-      const lost = Math.floor(Math.max(0, state.storage[r] - prot) * SIEGE.sackLoss);
+      const lost = Math.floor(Math.max(0, state.storage[r] - prot) * SIEGE.sackLoss * reach);
       state.storage[r] -= lost;
       if (lost >= MILLI) loot[r] = units(lost);
     }
+  }
+  // Разорённое здание простаивает час и чинится само.
+  const ruined = [];
+  for (const id of record.destroyed) {
+    const b = state.buildings.find((x) => x.id === id);
+    if (!b || !BUILDINGS[b.type].produces) continue;
+    b.idleUntil = state.tick + LOOT.ruinHours * TICKS_PER_HOUR;
+    ruined.push(b.id);
+  }
+  // Сработавшие волчьи ямы одноразовые.
+  for (const id of record.spentPits) {
+    const i = state.buildings.findIndex((x) => x.id === id);
+    if (i >= 0) { state.buildings.splice(i, 1); touchLayout(state, 'pit'); }
+  }
+
+  let reward = 0;
+  const before = state.threat;
+  if (reach >= LOOT.shieldReach) {
     state.threat = Math.max(1, state.threat - 1);
   } else {
     // Награда — 15% ценности разбитого войска [пример].
     for (const [t, k] of Object.entries(record.killed)) reward += k * unitValue(t);
     reward = Math.floor(reward * SIEGE.rewardShare);
     addToStorage(state, 'gold', reward * MILLI);
-    // Угрозу растит только войско: враг не дошёл, а гарнизон не слабее 65% его силы [пример].
+    // Угрозу растит войско: враг не проломил стену, а гарнизон вместе с 30% оборонной мощи
+    // построек не слабее 65% силы врага.
     if (record.result === 'repelled' && garrisonPower >= SIEGE.armyShare * enemyPower) {
       state.threat = Math.min(threatCap(state), state.threat + 1);
     }
   }
   // Здания после боя восстанавливаются сразу [пример]; стены и ворота пока тоже [задано заново].
-  const battle = { id: `${state.id}-${n}`, n, tick: state.tick, loot, reward, wounded: woundedNow, threat: { before, after: state.threat }, record };
+  const battle = {
+    id: `${state.id}-${n}`, n, tick: state.tick, doctrine: doctrine.key, reach, loot, reward, ruined,
+    wounded: woundedNow, threat: { before, after: state.threat }, record,
+  };
   state.battles.push(battle);
   if (state.battles.length > BATTLES_KEEP) state.battles.splice(0, state.battles.length - BATTLES_KEEP);
-  log(state, events, 'battle', `Осада: ${RESULT_NAMES[record.result].toLowerCase()}`, { battleId: battle.id, result: record.result });
+  const text = reach > 0 && record.result !== 'sacked' ? 'враг добрался до запасов' : RESULT_NAMES[record.result].toLowerCase();
+  log(state, events, 'battle', `Осада: ${text}`, { battleId: battle.id, result: record.result, reach });
 }
+
+/**
+ * Полигон: пробный штурм любого состава на свою планировку или на черновик.
+ * Ничего не тратит и ничего не меняет.
+ */
+export function polygon(state, opts = {}) {
+  const draft = Number.isInteger(opts.draft) ? state.drafts[opts.draft] : null;
+  const structures = withLiveOrders(state, draft ? draft.structures : battleLayout(state));
+  if (!structures.some((s) => s.type === 'keep')) return null;
+  const attackers = {};
+  for (const t of UNIT_TYPES) attackers[t] = Math.max(0, Math.min(500, opts.attackers?.[t] | 0));
+  if (!Object.values(attackers).some(Boolean)) Object.assign(attackers, siegeArmy(state.threat, doctrineAt(state.tick)));
+  const input = {
+    seed: Number.isInteger(opts.seed) ? opts.seed : hashString(`polygon:${state.id}:${state.tick}`),
+    side: SIDES.includes(opts.side) ? opts.side : doctrineAt(state.tick).side,
+    land: FIELD.landStart,
+    structures,
+    attackers,
+    defenders: { ...state.army },
+    hungry: state.hungry.army,
+  };
+  const rec = simulateBattle(input, { replay: true });
+  return {
+    result: rec.result, resultName: RESULT_NAMES[rec.result], reach: reachOf(structures, rec.destroyed), breached: rec.breached,
+    attackers, side: rec.input.side, survivors: rec.survivors, fallen: rec.fallen, killed: rec.killed,
+    fingerprint: rec.fingerprint, land: input.land, ...rec.replay,
+  };
+}
+
+// Проверка чертежа: типы известны, клетки на своей земле, постройки не пересекаются.
+function cleanStructures(list) {
+  if (!Array.isArray(list) || list.length > 800) return null;
+  const N = FIELD.landStart;
+  const occ = new Uint8Array(N * N);
+  const out = [];
+  let keeps = 0;
+  for (const [i, raw] of list.entries()) {
+    const def = BUILDINGS[raw?.type];
+    if (!def) return null;
+    const { x, y } = raw;
+    const size = def.size;
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x + size > N || y + size > N) return null;
+    for (let dy = 0; dy < size; dy++) for (let dx = 0; dx < size; dx++) {
+      if (occ[(y + dy) * N + x + dx]) return null;
+      occ[(y + dy) * N + x + dx] = 1;
+    }
+    if (raw.type === 'keep') keeps++;
+    const level = Math.max(1, Math.min(KEEP_MAX_LEVEL, raw.level | 0 || 1));
+    out.push({ id: `d${i}`, type: raw.type, x, y, size, level });
+  }
+  return keeps === 1 ? out : null;
+}
+
+const encodeDraft = (structures) => structures.map((s) => `${s.type}:${s.x}:${s.y}:${s.level}`).join(';');
+const decodeDraft = (code) => String(code).split(';').filter(Boolean).map((p) => {
+  const [type, x, y, level] = p.split(':');
+  return { type, x: Number(x), y: Number(y), level: Number(level) };
+});
 
 // ---------- приказы ----------
 
@@ -429,7 +615,7 @@ function upgradeBlock(state, b) {
 }
 
 /** Где и что можно поставить; возвращает причину отказа или null. */
-function placeBlock(state, type, x, y) {
+export function placeBlock(state, type, x, y) {
   const def = BUILDINGS[type];
   if (!def || def.unique) return 'Такое здание поставить нельзя';
   if ((def.needsKeep || 1) > keepLevel(state)) return `${def.name} открывается на ${def.needsKeep}-м уровне замка`;
@@ -442,6 +628,16 @@ function placeBlock(state, type, x, y) {
   for (const b of state.buildings) {
     const bs = BUILDINGS[b.type].size;
     if (x < b.x + bs && b.x < x + s && y < b.y + bs && b.y < y + s) return 'Место занято';
+  }
+  const terrain = terrainOf(state.id);
+  for (let dy = 0; dy < s; dy++) {
+    for (let dx = 0; dx < s; dx++) {
+      const t = terrain[(y + dy) * FIELD.size + x + dx];
+      if (t !== GRASS) return t === FOREST ? 'Здесь лес: строить можно только на открытой земле' : 'Здесь скалы: строить можно только на открытой земле';
+    }
+  }
+  if (def.defense && defenseUsed10(state) + defensePoints10(type) > defenseBudget(keepLevel(state)) * 10) {
+    return 'Не хватает очков обороны: стены, башни, рвы и ямы делят один бюджет';
   }
   return null;
 }
@@ -499,6 +695,8 @@ const ORDERS = {
     const cost = buildingCost(b.type, 1);
     for (const [r, n] of Object.entries(cost)) addToStorage(state, r, Math.floor(n / 2) * MILLI);
     state.buildings.splice(state.buildings.indexOf(b), 1);
+    delete state.eff[b.id];
+    touchLayout(state, b.type);
     log(state, events, 'demolished', `${BUILDINGS[b.type].name}: снесено`);
     return null;
   },
@@ -514,7 +712,10 @@ const ORDERS = {
     state.queue.splice(i, 1);
     pay(state, q.cost, -1);
     const b = state.buildings.find((x) => x.id === q.buildingId);
-    if (b.level === 0) state.buildings.splice(state.buildings.indexOf(b), 1);
+    if (b.level === 0) {
+      state.buildings.splice(state.buildings.indexOf(b), 1);
+      touchLayout(state, b.type);
+    }
     startWaiting(state);
     log(state, events, 'build_cancelled', `${BUILDINGS[b.type].name}: заказ отменён, ресурсы возвращены`);
     return null;
@@ -560,14 +761,47 @@ const ORDERS = {
     return null;
   },
 
+  // Приказ башне: кого бить, когда открывать огонь и какое навершие. Менять можно всегда.
+  tower_order(state, order) {
+    const b = state.buildings.find((x) => x.id === order.buildingId && x.type === 'tower');
+    if (!b) return 'Нет такой башни';
+    const target = ['nearest', 'rams', 'strongest'].includes(order.target) ? order.target : 'nearest';
+    const top = ['far', 'fast'].includes(order.top) ? order.top : 'far';
+    const hold = Math.max(0, Math.min(8, order.hold | 0));
+    b.order = { target, top, hold };
+    return null;
+  },
+
+  // Сохранить черновик планировки: нынешнюю или присланную. Черновиков три.
+  draft_save(state, order, events) {
+    const slot = order.slot | 0;
+    if (slot < 0 || slot > 2) return 'Черновиков три';
+    const structures = order.structures ? cleanStructures(order.structures)
+      : battleLayout(state).map(({ id, type, x, y, size, level }) => ({ id, type, x, y, size, level }));
+    if (!structures) return 'Чертёж не годится';
+    state.drafts[slot] = { name: String(order.name || `Черновик ${slot + 1}`).slice(0, 40), structures };
+    log(state, events, 'draft_saved', `Черновик ${slot + 1} сохранён`);
+    return null;
+  },
+
+  // Принять чужой чертёж по коду.
+  draft_import(state, order, events) {
+    const slot = order.slot | 0;
+    if (slot < 0 || slot > 2) return 'Черновиков три';
+    const structures = cleanStructures(decodeDraft(order.code));
+    if (!structures) return 'Код чертежа не годится';
+    state.drafts[slot] = { name: String(order.name || `Чертёж ${slot + 1}`).slice(0, 40), structures };
+    log(state, events, 'draft_saved', `Чертёж принят в черновик ${slot + 1}`);
+    return null;
+  },
+
   // Пробная осада: для проверки враг приходит через полчаса игрового времени.
   call_raid(state, _order, events) {
     const s = state.siege;
     const warn = ticks(SIEGE.warnMinutes);
     if (s.nextTick - state.tick <= warn) return 'Осада и так уже близко';
     s.nextTick = state.tick + warn;
-    s.warned = true;
-    log(state, events, 'raid_warning', 'К замку идёт осада', { raidTick: s.nextTick, attackers: siegeSize(state), threat: state.threat });
+    warnSiege(state, events);
     return null;
   },
 };
@@ -598,7 +832,7 @@ function hourly(state) {
   for (const b of state.buildings) {
     const def = BUILDINGS[b.type];
     if (!def.produces || b.level === 0) continue;
-    const out = outputMilliPerHour(b, jobs.get(b.id) || 0) / MILLI;
+    const out = outputMilliPerHour(b, jobs.get(b.id) || 0, effPct(state, b)) / MILLI;
     net[def.produces] += out;
     if (def.from) net[def.from] -= out;
   }
@@ -614,8 +848,13 @@ const count = (o) => Object.values(o || {}).reduce((a, b) => a + b, 0);
 export function castleView(state, secondsPerTick = TICK_SECONDS) {
   const secs = (tick) => (tick == null ? null : Math.max(0, Math.round((tick - state.tick) * secondsPerTick)));
   const realMinutes = (m) => Math.round(((m * 60) / TICK_SECONDS) * secondsPerTick / 60 * 10) / 10;
+  ensureEff(state);
   const { jobs, idle } = assignWorkers(state);
   const keep = keepOf(state);
+  const doctrineNow = doctrineAt(state.tick);
+  const doctrineTicks = DOCTRINE.days * 24 * TICKS_PER_HOUR;
+  const doctrineEnds = (doctrineNow.n + 1) * doctrineTicks;
+  const doctrineNext = doctrineEnds - state.tick <= DOCTRINE.showAheadDays * 24 * TICKS_PER_HOUR ? doctrineAt(doctrineEnds) : null;
   const storage = {};
   for (const r of RESOURCES) storage[r] = units(state.storage[r]);
 
@@ -634,8 +873,20 @@ export function castleView(state, secondsPerTick = TICK_SECONDS) {
       building: b.level === 0,
       workers: def.workers ? { busy: jobs.get(b.id) || 0, places: def.workers } : null,
       ready: def.produces
-        ? { res: def.produces, amount: units(b.buffer), cap: units(bufferCap(b)), perHour: outputMilliPerHour(b, jobs.get(b.id) || 0) / MILLI }
+        ? { res: def.produces, amount: units(b.buffer), cap: units(bufferCap(b)), perHour: outputMilliPerHour(b, jobs.get(b.id) || 0, effPct(state, b)) / MILLI }
         : null,
+      // Угодья и подвоз, в процентах; steps — шагов телеги до склада; holdSeconds — сколько ещё
+      // действует худшее значение после перестройки; idleSeconds — простой после разорения.
+      eff: state.eff[b.id] ? {
+        land: state.eff[b.id].land,
+        haul: state.eff[b.id].haul,
+        steps: state.eff[b.id].steps,
+        now: effPct(state, b),
+        holdSeconds: state.eff[b.id].hold && state.eff[b.id].hold.until > state.tick ? secs(state.eff[b.id].hold.until) : 0,
+        idleSeconds: b.idleUntil && b.idleUntil > state.tick ? secs(b.idleUntil) : 0,
+      } : null,
+      order: b.type === 'tower' ? (b.order || { target: 'nearest', top: 'far', hold: 0 }) : undefined,
+      defense: defensePoints10(b.type, Math.max(1, b.level)) / 10,
       nextUpgrade: def.upgradable === false || toLevel > KEEP_MAX_LEVEL ? null : {
         toLevel,
         cost: buildingCost(b.type, toLevel),
@@ -652,7 +903,7 @@ export function castleView(state, secondsPerTick = TICK_SECONDS) {
       if (!blockedBy && type === 'house' && state.buildings.filter((b) => b.type === 'house').length >= HOUSES_PER_KEEP_LEVEL * keep.level) {
         blockedBy = `домов не больше ${HOUSES_PER_KEEP_LEVEL} на уровень замка`;
       }
-      return { type, name: d.name, size: d.size, cost: buildingCost(type, 1), minutes: realMinutes(d.minutes), blockedBy };
+      return { type, name: d.name, size: d.size, cost: buildingCost(type, 1), minutes: realMinutes(d.minutes), defense: defensePoints10(type) / 10, blockedBy };
     });
 
   return {
@@ -661,6 +912,14 @@ export function castleView(state, secondsPerTick = TICK_SECONDS) {
     tick: state.tick,
     secondsPerTick,
     field: { size: FIELD.size, land: { from: LAND_FROM, to: LAND_TO } },
+    // Местность своей земли построчно: '.' открытая земля, 'f' лес, 'r' скалы.
+    terrain: landRows(state.id, LAND_FROM, LAND_TO),
+    defense: { used: defenseUsed10(state) / 10, budget: defenseBudget(keep.level) },
+    doctrine: {
+      now: { key: doctrineNow.key, name: doctrineNow.name, side: doctrineNow.side, secondsLeft: secs(doctrineEnds) },
+      next: doctrineNext ? { key: doctrineNext.key, name: doctrineNext.name, side: doctrineNext.side } : null,
+    },
+    drafts: state.drafts.map((d, i) => (d ? { slot: i, name: d.name, count: d.structures.length, code: encodeDraft(d.structures) } : null)),
     keep: { level: keep.level, maxLevel: KEEP_MAX_LEVEL, plannedHours: keepHours(keep.level) },
     storage,
     storageCap: units(storageCap(state)),
@@ -712,7 +971,9 @@ export function castleView(state, secondsPerTick = TICK_SECONDS) {
     raid: {
       number: state.siege.n + 1,
       attackers: siegeSize(state),
-      army: siegeArmy(state.threat),
+      army: siegeArmy(state.threat, doctrineNow),
+      side: doctrineNow.side,
+      layoutFrozen: !!state.siege.layout,
       power: siegePower(state),
       threat: state.threat,
       threatCap: threatCap(state),
@@ -731,6 +992,8 @@ export function castleView(state, secondsPerTick = TICK_SECONDS) {
       survivors: { attackers: count(b.record.survivors.attackers), defenders: count(b.record.survivors.defenders) },
       breached: b.record.breached,
       loot: b.loot,
+      reach: b.reach,
+      doctrine: b.doctrine,
       reward: b.reward,
       wounded: b.wounded,
       threat: b.threat,

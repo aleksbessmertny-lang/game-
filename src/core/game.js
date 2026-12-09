@@ -1,7 +1,7 @@
 // Один мир с замками игроков: общая часть для настоящего сервера и для
 // пробного пульта, где «сервер» работает прямо в странице.
 // Хранилище и способ доставки уведомлений передаются снаружи.
-import { CASTLE_VERSION, newCastle, advance, applyOrder, castleView, recheckBattle, battleReplay } from './castle.js';
+import { CASTLE_VERSION, newCastle, advance, applyOrder, castleView, recheckBattle, battleReplay, polygon } from './castle.js';
 import { tickAt, secondsPerTick } from './clock.js';
 import { MAX_CATCH_UP_TICKS } from './config.js';
 
@@ -70,6 +70,13 @@ export class World {
   replay(id, battleId) {
     const entry = this.data.castles[id];
     return entry ? battleReplay(entry.state, battleId) : null;
+  }
+
+  /** Пробный штурм на полигоне: ничего не тратит и не меняет. */
+  polygon(id, opts) {
+    this.catchUp(id);
+    const entry = this.data.castles[id];
+    return entry ? polygon(entry.state, opts) : null;
   }
 
   recheck(id, battleId) {

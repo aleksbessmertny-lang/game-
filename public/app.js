@@ -8,7 +8,7 @@ const $app = document.getElementById('app');
 const $sheet = document.getElementById('sheet');
 const $toast = document.getElementById('toast');
 
-const ICONS = { keep: '🏰', farm: '🌾', mill: '🌬️', bakery: '🍞', warehouse: '📦', house: '🏠', barracks: '⚔️', lumber: '🪵', quarry: '⛏️', academy: '📜', tower: '🗼', hospital: '⛑️', tavern: '🍺', silvermine: '⚒️', wall: '🧱', gate: '🚪' };
+const ICONS = { keep: '🏰', farm: '🌾', mill: '🌬️', bakery: '🍞', warehouse: '📦', house: '🏠', barracks: '⚔️', lumber: '🪵', quarry: '⛏️', road: '', moat: '', pit: '', academy: '📜', tower: '🗼', hospital: '⛑️', tavern: '🍺', silvermine: '⚒️', wall: '🧱', gate: '🚪' };
 const RES_ORDER = ['gold', 'wood', 'stone', 'grain', 'flour', 'bread', 'silver'];
 
 let castle = null;
@@ -102,15 +102,17 @@ function render() {
 
     <div class="card raid ${raid.warned ? 'alarm' : ''}">
       ${raid.warned
-        ? `<b>⚔️ Осада через <span data-left="${raid.secondsLeft}">${left(raid.secondsLeft)}</span></b><div class="small">Идут: ${armyText(raid.army)} (мощь ${raid.power}). Ваше войско: мощь ${c.army.power}. Стена, ворота и башни помогут.</div>`
-        : `<div class="row spread"><span class="small muted">Осада через <span data-left="${raid.secondsLeft}">${left(raid.secondsLeft)}</span>: угроза ${raid.threat} из ${raid.threatCap}, сила ${raid.power}</span><button id="call-raid" class="small">Пробная осада</button></div>`}
+        ? `<b>⚔️ Осада через <span data-left="${raid.secondsLeft}">${left(raid.secondsLeft)}</span></b><div class="small">${esc(c.doctrine.now.name)}, удар ${SIDE_NAMES[raid.side]}. Идут: ${armyText(raid.army)} (мощь ${raid.power}). Ваше войско: мощь ${c.army.power}. Стена, ворота и башни помогут.</div>`
+        : `<div class="row spread"><span class="small muted">Осада через <span data-left="${raid.secondsLeft}">${left(raid.secondsLeft)}</span>: угроза ${raid.threat} из ${raid.threatCap}, сила ${raid.power}. Доктрина «${esc(c.doctrine.now.name)}», удар ${SIDE_NAMES[raid.side]}${c.doctrine.next ? `; следующая «${esc(c.doctrine.next.name)}»` : ''}</span><button id="call-raid" class="small">Пробная осада</button></div>`}
     </div>
 
     <button class="primary big" id="collect" ${readyTotal ? '' : 'disabled'}>Собрать${readyTotal ? ` (${fmt(readyTotal)})` : ''}</button>
 
     <h2>План замка</h2>
     <p class="small muted">Нажмите на здание, чтобы улучшить, или на пустое место, чтобы построить.</p>
-    <div class="plan" id="plan">${plan}</div>
+    <div class="plan" id="plan"><canvas id="terrain"></canvas>${plan}</div>
+    <p class="small muted">Тёмно-зелёное — лес, серое — скалы. Очки обороны: ${fmt(c.defense.used)} из ${c.defense.budget}.</p>
+    <button id="polygon">Пробный штурм на полигоне</button>
 
     <h2>Стройка ${c.queue.length}/${c.queueMax} · строителей ${c.builders}</h2>
     <div class="card">${c.queue.length ? c.queue.map((q) => `
@@ -133,6 +135,8 @@ function render() {
       ? '<p class="center"><button id="notify">Включить уведомления об осадах</button></p>' : ''}
   `;
 
+  drawTerrain(c);
+  document.getElementById('polygon').onclick = showPolygon;
   const $plan = document.getElementById('plan');
   $plan.onclick = (ev) => {
     const el = ev.target.closest('[data-b]');
@@ -173,6 +177,19 @@ function showBuilding(id) {
   const a = castle.army;
   const extra = [];
   if (b.workers) extra.push(`<p>Работников ${b.workers.busy} из ${b.workers.places}${b.ready ? `, выработка ${fmt(b.ready.perHour)} в час` : ''}.</p>`);
+  if (b.eff) {
+    extra.push(`<p class="small">Угодья ${b.eff.land}%, подвоз ${b.eff.haul}%${b.eff.steps != null ? ` (до склада ${b.eff.steps} шагов)` : ' (до склада нет пути)'}.${b.eff.holdSeconds ? ` После перестройки ещё <span data-left="${b.eff.holdSeconds}">${left(b.eff.holdSeconds)}</span> действует прежнее, худшее значение.` : ''}${b.eff.idleSeconds ? ` <b class="bad">Разорено врагом, чинится ещё <span data-left="${b.eff.idleSeconds}">${left(b.eff.idleSeconds)}</span>.</b>` : ''}</p>`);
+  }
+  if (b.type === 'tower' && !b.building) {
+    const o = b.order;
+    const opt = (v, cur, label) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${label}</option>`;
+    extra.push(`<p class="small muted">Приказ башне можно менять всегда, даже перед осадой.</p>
+      <div class="list">
+        <label class="row spread">Кого бить <select id="t-target">${opt('nearest', o.target, 'ближнего')}${opt('rams', o.target, 'сначала тараны')}${opt('strongest', o.target, 'сильнейшего')}</select></label>
+        <label class="row spread">Навершие <select id="t-top">${opt('far', o.top, 'дальнее')}${opt('fast', o.top, 'частое')}</select></label>
+        <label class="row spread">Молчать, пока враг дальше <select id="t-hold">${[0, 2, 3, 4, 6].map((n) => opt(String(n), String(o.hold), n ? `${n} шагов` : 'не молчать')).join('')}</select></label>
+      </div>`);
+  }
   if (b.ready) extra.push(`<p>Накоплено: ${fmt(b.ready.amount)} из ${fmt(b.ready.cap)} (${castle.resourceNames[b.ready.res].toLowerCase()}).</p>`);
   if (b.type === 'barracks' && !b.building) {
     extra.push(`<p class="small muted">В найме ${a.training} из ${a.trainMax}${a.training ? `, следующий через <span data-left="${a.trainSecondsLeft}">${left(a.trainSecondsLeft)}</span>` : ''}.</p>
@@ -198,6 +215,11 @@ function showBuilding(id) {
   document.getElementById('close').onclick = closeSheet;
   document.getElementById('upgrade')?.addEventListener('click', () => order({ type: 'upgrade', buildingId: b.id }));
   document.getElementById('heal')?.addEventListener('click', () => order({ type: 'heal' }));
+  const sendTower = () => order({
+    type: 'tower_order', buildingId: b.id, target: document.getElementById('t-target').value,
+    top: document.getElementById('t-top').value, hold: Number(document.getElementById('t-hold').value),
+  });
+  ['t-target', 't-top', 't-hold'].forEach((id) => document.getElementById(id)?.addEventListener('change', sendTower));
   document.getElementById('demolish')?.addEventListener('click', () => { closeSheet(); order({ type: 'demolish', buildingId: b.id }); });
   $sheet.querySelectorAll('[data-train]').forEach((el) => (el.onclick = () => order({ type: 'train', unit: el.dataset.train, count: Number(el.dataset.n) })));
 }
@@ -225,6 +247,48 @@ function showBuildMenu(x, y) {
   }));
 }
 
+function drawTerrain(c) {
+  const cv = document.getElementById('terrain');
+  if (!cv || !c.terrain) return;
+  const n = c.terrain.length;
+  cv.width = n * 4; cv.height = n * 4;
+  const g = cv.getContext('2d');
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      const t = c.terrain[y][x];
+      if (t === '.') continue;
+      g.fillStyle = t === 'f' ? '#1c2a17' : '#6f6a62';
+      g.fillRect(x * 4, y * 4, 4, 4);
+    }
+  }
+}
+
+// Полигон: пробный штурм на свою планировку, ничего не тратит.
+async function showPolygon() {
+  openBuilding = null;
+  const a = castle.raid.army;
+  $sheet.innerHTML = `<div class="inner">
+    <div class="row spread"><h1>Полигон</h1><button class="link" id="close">закрыть</button></div>
+    <p class="small muted">Пробный штурм на вашу планировку. Ничего не тратит и ничего не меняет.</p>
+    <div class="list">
+      <label class="row spread">Сила врага <select id="p-mult"><option value="1">как у ближайшей осады</option><option value="2">вдвое больше</option><option value="4">вчетверо больше</option></select></label>
+      <label class="row spread">Сторона удара <select id="p-side">${Object.entries(SIDE_NAMES).map(([k, v]) => `<option value="${k}" ${k === castle.raid.side ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+    </div>
+    <p><button class="primary big" id="p-go">Начать пробный штурм</button></p>
+    <canvas id="replay" class="replay"></canvas>
+    <p id="p-out" class="small"></p>
+  </div>`;
+  $sheet.classList.remove('hidden');
+  document.getElementById('close').onclick = () => { clearInterval(replayTimer); closeSheet(); };
+  document.getElementById('p-go').onclick = async () => {
+    const m = Number(document.getElementById('p-mult').value);
+    const attackers = Object.fromEntries(Object.entries(a).map(([t, n]) => [t, n * m]));
+    const r = await api.polygon({ attackers, side: document.getElementById('p-side').value });
+    document.getElementById('p-out').innerHTML = `Шли: ${armyText(r.attackers)}. <b>${esc(r.resultName)}</b>. Глубина пролома: ${Math.round(r.reach * 100)}% запаса. Пали бы: ${armyText(r.fallen)}.`;
+    playReplay(r);
+  };
+}
+
 function closeSheet() {
   openBuilding = null;
   $sheet.classList.add('hidden');
@@ -246,7 +310,7 @@ async function showBattle(id) {
     <p>Враг пришёл ${SIDE_NAMES[r.input.side] || ''}: ${armyText(r.input.attackers)}. Защищали: ${armyText(r.input.defenders)}${r.input.hungry ? ' (голодные)' : ''}.</p>
     <canvas id="replay" class="replay"></canvas>
     <div class="row"><button id="play">▶ Смотреть бой</button><span id="replay-step" class="small muted"></span></div>
-    <p><b>${esc(RESULT_NAMES_RU[r.result] || r.result)}</b>${r.breached ? ', стена была проломлена' : ''}${loot ? `. Унесено: ${loot}` : ''}${b.reward ? `. Награда: ${b.reward} золота` : ''}.
+    <p><b>${esc(RESULT_NAMES_RU[r.result] || r.result)}</b>${r.breached ? ', стена была проломлена' : ''}${b.reach ? `. Враг дошёл до ${Math.round(b.reach * 100)}% запаса` : ''}${b.ruined?.length ? `, разорено зданий: ${b.ruined.length}` : ''}${loot ? `. Унесено: ${loot}` : ''}${b.reward ? `. Награда: ${b.reward} золота` : ''}.
       Пали: ${armyText(r.fallen)}${Object.values(b.wounded || {}).some(Boolean) ? `, из них в лазарет: ${armyText(b.wounded)}` : ''}. Угроза ${b.threat.before} → ${b.threat.after}.</p>
     <p class="small muted">Отпечаток записи: ${r.fingerprint}</p>
     <button id="recheck">Пересчитать бой заново</button> <span id="recheck-out" class="small"></span>
@@ -263,7 +327,7 @@ async function showBattle(id) {
 }
 
 const RESULT_NAMES_RU = { repelled: 'Отбили, стена цела', held: 'Отбили после пролома', sacked: 'Главный замок пал', withdrew: 'Враг отступил' };
-const STRUCT_COLORS = { keep: '#d9a441', wall: '#9a948a', gate: '#a0703f', tower: '#c9c1b2' };
+const STRUCT_COLORS = { keep: '#d9a441', wall: '#9a948a', gate: '#a0703f', tower: '#c9c1b2', warehouse: '#b98a4a', road: '#55503f', moat: '#2f5b78', pit: '#2c3a22' };
 const UNIT_COLORS = { a: '#e05a45', d: '#6fb0e8' };
 
 function replayState(rep, upto) {
@@ -328,6 +392,7 @@ async function order(o) {
   try {
     setCastle(await api.order(o));
     if (o.type === 'upgrade' || o.type === 'heal') closeSheet();
+    if (o.type === 'tower_order') toast('Приказ башне принят');
     if (o.type === 'collect') toast(castle.log[0]?.text || 'Собрано');
   } catch (e) {
     if (e.castle) setCastle(e.castle);

@@ -35,10 +35,14 @@ export const BATTLE_UNITS = {
 };
 
 // Прочность построек на 1-м уровне [задано заново]; +10% за уровень [пример].
-export const STRUCTURE_HP = { keep: 3000, wall: 1200, gate: 1600, tower: 1500, building: 600 };
+export const STRUCTURE_HP = { keep: 3000, wall: 1200, gate: 1600, tower: 1500, building: 600, moat: 300, road: 1, pit: 1 };
 
 // Башня [задано заново].
-export const TOWER = { atk: 20, cd: 2, range2: 49 };
+// Навершие на выбор: дальнее (бьёт дальше) или частое (бьёт чаще).
+export const TOWER = { atk: 20, cd: 2, range2: 49, farRange2: 81, fastCd: 1 };
+
+// Волчья яма [задано заново]: бьёт первого вошедшего.
+export const PIT = { damage: 150 };
 
 export const BATTLE = {
   stepSeconds: 0.5,
@@ -46,5 +50,6 @@ export const BATTLE = {
   costPerHp: 100,        // сколько прочности «стоит» одна клетка обхода при выборе пути
   sortieR2: 100,         // гарнизон выходит к врагу, подошедшему к замку ближе 10 клеток
   hungryPenaltyPct: 25,  // [пример] голодное войско бьёт на 25% слабее
+  moatSlow: 4,           // во рву пехота идёт вчетверо медленнее
   coverPct: 50,          // [задано заново] пока стена цела, стрелы по гарнизону за ней бьют вдвое слабее
 };

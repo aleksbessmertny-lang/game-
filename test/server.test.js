@@ -44,7 +44,13 @@ test('сервер: вход, приказы, уведомление о набе
   assert.equal(castle.name, 'Замок Тест');
   const keep = castle.buildings.find((b) => b.type === 'keep');
 
-  const up = await api('/api/order', { type: 'build', buildingType: 'lumber', x: 30, y: 30 }, token);
+  // Первое открытое место 2×2 на своей земле, в стороне от замка.
+  const from = castle.field.land.from;
+  let cell = null;
+  for (let y = 0; y < 16 && !cell; y += 2) for (let x = 0; x < 16 && !cell; x += 2) {
+    if (castle.terrain[y][x] === '.' && castle.terrain[y][x + 1] === '.' && castle.terrain[y + 1][x] === '.' && castle.terrain[y + 1][x + 1] === '.') cell = [from + x, from + y];
+  }
+  const up = await api('/api/order', { type: 'build', buildingType: 'lumber', x: cell[0], y: cell[1] }, token);
   assert.equal(up.status, 200);
   assert.equal(up.body.castle.queue.length, 1);
 
@@ -75,6 +81,10 @@ test('сервер: вход, приказы, уведомление о набе
   assert.equal(rec.status, 200);
   const check = await api(`/api/battle/${battleEv.battleId}/check`, null, token);
   assert.equal(check.body.same, true, 'пересчёт боя даёт ту же запись');
+
+  const trial = await api('/api/polygon', { attackers: { spearman: 6 }, side: 'north' }, token);
+  assert.equal(trial.status, 200);
+  assert.ok(trial.body.events.length > 0, 'полигон отдаёт повтор');
 
   const page = await fetch(BASE + '/');
   assert.match(await page.text(), /Каменный Предел/);

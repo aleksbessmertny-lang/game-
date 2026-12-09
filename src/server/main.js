@@ -191,6 +191,11 @@ async function handleApi(req, res, url) {
     return send(res, 200, { ok: true, castle: world.view(castleId) });
   }
 
+  if (path === '/api/polygon' && req.method === 'POST') {
+    const r = world.polygon(castleId, body);
+    return r ? send(res, 200, r) : send(res, 400, { error: 'Пробный штурм не получился' });
+  }
+
   let m = path.match(/^\/api\/battle\/([\w-]+)$/);
   if (m) {
     const b = world.battle(castleId, m[1]);

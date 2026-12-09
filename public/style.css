@@ -99,3 +99,8 @@ input {
 .pb.busy { box-shadow: 0 0 0 2px var(--accent) inset; }
 .list .row { gap: 10px; }
 .replay { width: 100%; max-width: 480px; aspect-ratio: 1; border-radius: 10px; display: block; margin: 8px 0; }
+.plan canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; pointer-events: none; }
+.pb.road { background: #8a7a55; border-color: #8a7a55; border-radius: 0; }
+.pb.moat { background: #2f5b78; border-color: #2f5b78; border-radius: 0; }
+.pb.pit { background: #3b2f1f; border: 1px dashed #a08060; border-radius: 0; }
+select { font: inherit; background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px; max-width: 60%; }

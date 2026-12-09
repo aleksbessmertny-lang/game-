@@ -181,7 +181,7 @@ for gi in range(-2, 3):
     for gj in range(-2, 3):
         shape("plane", (gi * 12000, gj * 12000, 0), (12000, 12000, 1), "grass_photo", "Земля/Луг", f"Луг {gi} {gj}")
 # Своя земля: утоптанная трава, по краю межа. Строит на ней игрок, поэтому она пустая.
-MATS["land_photo"] = ground_material("M_Land", "grass_path_2", 22.0, (0.8, 0.85, 0.7))
+MATS["land_photo"] = ground_material("M_Land", "grass_path_2", 12.0, (0.62, 0.72, 0.5), 3.0)
 box(0, 0, 0, LAND_HALF * 2, LAND_HALF * 2, 6, "land_photo", "Земля", "Своя земля")
 for s_ in (-1, 1):
     box(s_ * LAND_HALF, 0, 0, 24, LAND_HALF * 2 + 24, 10, "tile_dark", "Земля/Межа", f"Межа X {s_}")
@@ -214,7 +214,7 @@ def import_model(name):
             unreal.log("KP_IMPORT " + asset.get_path_name())
 
 TREES = ("spruce1", "spruce2", "spruce3", "leafy1", "leafy2", "leafy3")
-for model in ("izba", "wall", "tower", "gate", "warehouse", "barracks", "bakery", "mill", "farm", "well", "cart", "woodshed", "trough") + TREES:
+for model in ("izba", "keep", "lumber", "quarry", "academy", "hospital", "tavern", "silvermine", "wall", "tower", "gate", "warehouse", "barracks", "bakery", "mill", "farm", "well", "cart", "woodshed", "trough") + TREES:
     import_model(model)
 
 # ---------- окрестности ----------

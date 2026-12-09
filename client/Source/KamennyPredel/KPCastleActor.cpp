@@ -325,7 +325,7 @@ void AKPCastleActor::BuildOne(const FKPBuilding& B)
 	// Если модели в проекте нет, ниже строится запасной вид из простых фигур.
 	// Модели рассчитаны на участок 4×4 м (2×2 клетки); здание крупнее растягивается под свой участок.
 	const bool bHouse = B.Type == TEXT("house");
-	const float MS = (1.f + 0.07f * FMath::Clamp(B.Level - 1, 0, 9)) * (B.Size / 2.f);
+	const float MS = (1.f + 0.07f * FMath::Clamp(B.Level - 1, 0, 9)) * (B.Type == TEXT("keep") ? 1.f : B.Size / 2.f); // модель главного замка сразу сделана на свой участок 8×8 м
 	if (Model(bHouse ? TEXT("izba") : *B.Type, X - (bHouse ? 50.f : 0.f), Y, 6, FVector(MS)))
 	{
 		Top = 400 * MS;

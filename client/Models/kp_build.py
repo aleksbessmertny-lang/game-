@@ -258,3 +258,76 @@ def render_preview(name, target=(0.3, 0, 1.3), dist=13.0):
     bpy.ops.render.render(write_still=True)
     bpy.data.objects.remove(ground); bpy.data.objects.remove(cam); bpy.data.objects.remove(sun)
     print("KP_PREVIEW_OK", sc.render.filepath)
+
+
+# ---------------------------------------------------------------- готовые узлы срубов
+
+def log_frame(b, cx, cy, z0, sx, sy, courses, r, logs, over=0.3, step=None):
+    """Сруб «в обло»: венцы из брёвен с выпусками по углам. Возвращает высоту верха."""
+    d = step or r * 2 * 0.93
+    rnd = b.rng
+    for i in range(courses):
+        z = z0 + r + i * d
+        for s in (-1, 1):
+            o1, o2 = over + rnd.uniform(-0.05, 0.06), over + rnd.uniform(-0.05, 0.06)
+            b.log((cx - sx / 2 - o1, cy + s * sy / 2, z), (cx + sx / 2 + o2, cy + s * sy / 2, z), r, rnd.choice(logs))
+            o1, o2 = over + rnd.uniform(-0.05, 0.06), over + rnd.uniform(-0.05, 0.06)
+            b.log((cx + s * sx / 2, cy - sy / 2 - o1, z + d / 2), (cx + s * sx / 2, cy + sy / 2 + o2, z + d / 2), r, rnd.choice(logs))
+    return z0 + r + courses * d + d / 2 - r
+
+
+def plank_slope(b, eave_mid, down, across, length, width, planks, clip=None, plank_w=0.24, thick=0.03):
+    """Скат из досок. eave_mid — середина верхнего края; down — вниз по скату; across — вдоль края.
+    clip(o) — доля длины для доски со смещением o (для шатра доски к углам короче)."""
+    down = Vector(down).normalized(); across = Vector(across).normalized()
+    nrm = across.cross(down)
+    if nrm.z < 0:
+        nrm = -nrm
+    top = Vector(eave_mid)
+    for layer in (0, 1):
+        o = -width / 2 + plank_w / 2 + (plank_w / 2 if layer else 0)
+        while o < width / 2:
+            k = clip(o) if clip else 1.0
+            ln = length * k + b.rng.uniform(-0.02, 0.08)
+            if ln > 0.15:
+                start = length * (1 - k)          # у шатра короткие доски начинаются ниже вершины
+                c = top + across * o + down * (start + ln / 2) + nrm * (thick * layer + b.rng.uniform(0, 0.006))
+                b.box(c, (ln, plank_w - 0.02, thick), b.rng.choice(planks), axes=(down, across, nrm))
+            o += plank_w
+
+
+def gable_roof(b, cx, cy, z, length, span, rise, ridge_along_x, logs, planks, eave=0.4, side=0.25, r=0.1):
+    """Двускатная тесовая крыша: бревенчатые фронтоны, доски, охлупень."""
+    ang = math.atan2(rise, span / 2)
+    d = r * 2 * 0.93
+    ax = Vector((1, 0, 0)) if ridge_along_x else Vector((0, 1, 0))     # вдоль конька
+    cr = Vector((0, 1, 0)) if ridge_along_x else Vector((1, 0, 0))     # поперёк
+    c0 = Vector((cx, cy, 0))
+    for i in range(int(rise / d)):
+        half = (span / 2) * (1 - (i * d + r) / rise) + 0.1
+        if half < 0.15:
+            break
+        for s in (-1, 1):
+            p = c0 + ax * (s * length / 2) + Vector((0, 0, z + r * 0.8 + i * d))
+            b.log(p - cr * half, p + cr * half, r, b.rng.choice(logs))
+    half = span / 2 + side
+    slope = half / math.cos(ang)
+    top = c0 + Vector((0, 0, z + rise + 0.14))
+    for s in (-1, 1):
+        down = cr * (s * math.cos(ang)) + Vector((0, 0, -math.sin(ang)))
+        plank_slope(b, top, down, ax, slope, length + eave * 2, planks)
+    b.log(top - ax * (length / 2 + eave + 0.2) + Vector((0, 0, 0.06)), top + ax * (length / 2 + eave + 0.2) + Vector((0, 0, 0.06)), 0.11, logs[-1])
+    return z + rise + 0.3
+
+
+def tent_roof(b, cx, cy, z, size, rise, logs, planks, eave=0.35):
+    """Шатёр: четыре ската из досок, сходящихся к вершине, и шпиль."""
+    half = size / 2 + eave
+    slope = math.hypot(half, rise)
+    apex = Vector((cx, cy, z + rise))
+    for d in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        out = Vector((d[0], d[1], 0)); across = Vector((-d[1], d[0], 0))
+        down = (out * half + Vector((0, 0, -rise))).normalized()
+        plank_slope(b, apex, down, across, slope, half * 2, planks, clip=lambda o: max(0.0, 1 - abs(o) / half))
+    b.log((cx, cy, z + rise - 0.3), (cx, cy, z + rise + 0.7), 0.06, logs[-1], seg=8, rings=1)
+    return z + rise + 0.7

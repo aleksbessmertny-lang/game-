@@ -217,10 +217,23 @@ void AKPCastleActor::Gable(float X, float Y, float Z, float SX, float SY, float 
 }
 
 /** Ставит готовую модель из Blender (client/Models). Возвращает false, если модели в проекте нет. */
-bool AKPCastleActor::Model(const TCHAR* Name, float X, float Y, float Z, float Scale, float Yaw)
+namespace
 {
-	const FString Path = FString::Printf(TEXT("/Game/Models/%s/%s/StaticMeshes/%s.%s"), Name, Name, Name, Name);
-	UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, *Path, nullptr, LOAD_NoWarn | LOAD_Quiet);
+	UStaticMesh* LoadModel(const TCHAR* Name)
+	{
+		const FString Path = FString::Printf(TEXT("/Game/Models/%s/%s/StaticMeshes/%s.%s"), Name, Name, Name, Name);
+		return LoadObject<UStaticMesh>(nullptr, *Path, nullptr, LOAD_NoWarn | LOAD_Quiet);
+	}
+}
+
+bool AKPCastleActor::HasModel(const TCHAR* Name) const
+{
+	return LoadModel(Name) != nullptr;
+}
+
+bool AKPCastleActor::Model(const TCHAR* Name, float X, float Y, float Z, const FVector& Scale, float Yaw)
+{
+	UStaticMesh* Mesh = LoadModel(Name);
 	if (!Mesh)
 	{
 		return false;
@@ -232,7 +245,7 @@ bool AKPCastleActor::Model(const TCHAR* Name, float X, float Y, float Z, float S
 	C->SetupAttachment(GetRootComponent());
 	C->SetRelativeLocation(FVector(X, Y, Z));
 	C->SetRelativeRotation(FRotator(0, Yaw, 0));
-	C->SetRelativeScale3D(FVector(Scale));
+	C->SetRelativeScale3D(Scale);
 	C->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
 	C->SetCollisionResponseToAllChannels(ECR_Block);
 	C->RegisterComponent();
@@ -343,7 +356,7 @@ void AKPCastleActor::BuildOne(const FKPBuilding& B)
 	{
 		// изба: модель из Blender (Models/izba.py); с уровнем подрастает
 		const float S = 1.0f * (1.f + 0.07f * FMath::Clamp(B.Level - 1, 0, 9));
-		if (Model(TEXT("izba"), X, Y + 40, 6, S))
+		if (Model(TEXT("izba"), X, Y + 40, 6, FVector(S)))
 		{
 			Top = 330 * S;
 		}
@@ -401,6 +414,69 @@ void AKPCastleActor::BuildWalls(int32 WallLevel, int32 GateLevel, bool bWallUp, 
 	}
 	PartOwnerId = WallId;
 
+	// Если в проекте есть модели из Blender (Models/walls.py), стена собирается из них:
+	// участки по 4 м, башни на углах, воротная башня. У моделей наружная сторона смотрит в +X.
+	const bool bModels = HasModel(TEXT("wall")) && HasModel(TEXT("tower")) && HasModel(TEXT("gate"));
+	if (bModels)
+	{
+		const float KW = LevelScale(WallLevel);
+		const float KG = LevelScale(GateLevel);
+		const float GateW = 460.f;
+		for (int32 i = 0; i < 7; ++i)
+		{
+			const float O = -1200.f + i * 400.f;
+			Model(TEXT("wall"), -Half, O, 0, FVector(1, 1, KW), 180);
+			Model(TEXT("wall"), O, Half, 0, FVector(1, 1, KW), 90);
+			Model(TEXT("wall"), O, -Half, 0, FVector(1, 1, KW), -90);
+		}
+		// сторона с воротами: по три участка слева и справа, чуть сжатые по длине
+		const float SideLen = Half - GateW / 2;
+		const float K = SideLen / 1200.f;
+		for (int32 s = -1; s <= 1; s += 2)
+		{
+			for (int32 i = 0; i < 3; ++i)
+			{
+				Model(TEXT("wall"), Half, s * (GateW / 2 + (i + 0.5f) * 400.f * K), 0, FVector(1, K, KW), 0);
+			}
+		}
+		for (int32 sx = -1; sx <= 1; sx += 2)
+		{
+			for (int32 sy = -1; sy <= 1; sy += 2)
+			{
+				Model(TEXT("tower"), sx * Half, sy * Half, 0, FVector(1, 1, KW), 0);
+				if (bWallUp)
+				{
+					Scaffold(sx * Half, sy * Half, 250, 760 * KW);
+				}
+			}
+		}
+		if (WallId == SelectedId && !WallId.IsEmpty())
+		{
+			SelectionFrame(0, 0, Half + 130);
+		}
+		PartOwnerId = GateId;
+		Model(TEXT("gate"), Half, 0, 0, FVector(1, 1, KG), 0);
+		if (bGateUp)
+		{
+			Scaffold(Half, 0, 300, 800 * KG);
+		}
+		if (GateId == SelectedId && !GateId.IsEmpty())
+		{
+			SelectionFrame(Half, 0, 320);
+		}
+		PartOwnerId.Reset();
+		for (int32 i = 0; i < FMath::Clamp(WallLevel, 1, 10); ++i)
+		{
+			Box(Half + 260, -GateW / 2 - 260 - i * 44.f, 0, 26, 26, 26, TEXT("gold"));
+		}
+		for (int32 i = 0; i < FMath::Clamp(GateLevel, 1, 10); ++i)
+		{
+			Box(Half + 260, GateW / 2 + 260 + i * 44.f, 0, 26, 26, 26, TEXT("gold"));
+		}
+		return;
+	}
+
+	// Запасной вид из простых фигур, если моделей нет.
 	// Стена-городня: венцы из длинных брёвен и тесовая кровля боевого хода.
 	const float LD = 42.f;
 	const int32 Rows = FMath::Max(3, FMath::RoundToInt(WallH / LD));

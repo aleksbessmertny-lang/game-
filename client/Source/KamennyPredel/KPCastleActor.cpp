@@ -1391,11 +1391,13 @@ void AKPCastleActor::ApplyCastle(const TSharedPtr<FJsonObject>& Castle)
 		Castle->TryGetObjectField(TEXT("resourceNames"), Names);
 		Castle->TryGetObjectField(TEXT("perHour"), PerHour);
 		FString Line;
-		const TCHAR* Keys[] = { TEXT("gold"), TEXT("wood"), TEXT("stone"), TEXT("grain"), TEXT("flour"), TEXT("bread"), TEXT("silver") };
+		const TCHAR* Keys[] = { TEXT("gold"), TEXT("wood"), TEXT("stone"), TEXT("grain"), TEXT("flour"), TEXT("bread"), TEXT("silver"), TEXT("ore"), TEXT("iron"), TEXT("tools"), TEXT("weapons") };
 		for (const TCHAR* Key : Keys)
 		{
 			double Amount = 0;
 			if (!(*Storage)->TryGetNumberField(Key, Amount)) { continue; }
+			const bool bLate = FCString::Strcmp(Key, TEXT("ore")) == 0 || FCString::Strcmp(Key, TEXT("iron")) == 0 || FCString::Strcmp(Key, TEXT("tools")) == 0 || FCString::Strcmp(Key, TEXT("weapons")) == 0;
+			if (bLate && Amount < 1) { continue; }
 			FString Label = Key;
 			if (Names) { (*Names)->TryGetStringField(Key, Label); }
 			Line += FString::Printf(TEXT("%s%s %d"), Line.IsEmpty() ? TEXT("") : TEXT("   "), *Label, (int32)Amount);
@@ -1523,7 +1525,7 @@ const FKPBuilding* AKPCastleActor::FindBuilding(const FString& Id) const
 FString AKPCastleActor::CostLine(const TSharedPtr<FJsonObject>& Cost) const
 {
 	FString Line;
-	const TCHAR* Keys[] = { TEXT("gold"), TEXT("wood"), TEXT("stone"), TEXT("grain"), TEXT("flour"), TEXT("bread"), TEXT("silver") };
+	const TCHAR* Keys[] = { TEXT("gold"), TEXT("wood"), TEXT("stone"), TEXT("grain"), TEXT("flour"), TEXT("bread"), TEXT("silver"), TEXT("ore"), TEXT("iron"), TEXT("tools"), TEXT("weapons") };
 	for (const TCHAR* Key : Keys)
 	{
 		double Amount = 0;

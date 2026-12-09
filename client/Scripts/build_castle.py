@@ -290,7 +290,7 @@ def pack_meshes(folder, names):
             found.append(unreal.load_asset(path))
     return found
 
-def meadow(label, meshes, count, inner, outer, smin, smax, seed, patchiness):
+def meadow(label, meshes, count, inner, outer, smin, smax, seed, patchiness, rect=None):
     if not meshes:
         return
     cls = unreal.load_class(None, "/Script/KamennyPredel.KPMeadowActor")
@@ -306,6 +306,10 @@ def meadow(label, meshes, count, inner, outer, smin, smax, seed, patchiness):
         nx, ny = max(1, int(fw / 350)), max(1, int(fh / 350))
         keep += [unreal.Vector(fx - fw / 2 + (i + 0.5) * fw / nx, fy - fh / 2 + (j + 0.5) * fh / ny, 330) for i in range(nx) for j in range(ny)]
     a.set_editor_property("keepouts", keep)
+    if rect:
+        a.set_editor_property("rect_center", unreal.Vector(rect[0], rect[1], 0))
+        a.set_editor_property("rect_size", unreal.Vector(rect[2], rect[3], 0))
+        a.set_editor_property("rect_yaw", rect[4])
     a.rebuild()
 
 GRASS_DIR = "/Game/PN_GrassLibrary/Meshes/grassMesh"
@@ -317,6 +321,10 @@ meadow("Высокая трава", pack_meshes(GRASS_DIR, ["grass_12_11_mesh", 
        5000, 1520, 6000, 1.3, 2.2, 4, 0.9)
 meadow("Цветы", pack_meshes(FLOWER_DIR, ["flower_17_01", "flower_12_01", "flower_10_02", "flower_17_02", "flower_02_02", "flower_07_02"]),
        5000, 1520, 5000, 1.5, 2.4, 5, 0.95)
+# поля: густая высокая трава поверх пашни
+CROP = pack_meshes(GRASS_DIR, ["grass_12_11_mesh", "grass_12_12_mesh", "lowGrass_10_01_SM"])
+for i, (fx, fy, fw, fh, yaw) in enumerate(FIELDS):
+    meadow(f"Поле {i + 1}", CROP, int(fw * fh / 10000 * 14), 0, 0, 1.5, 2.1, 20 + i, 0, rect=(fx, fy, fw - 60, fh - 60, yaw))
 
 # ---------- замок ----------
 # Постройки, стену и ворота рисует код игры (Source/KamennyPredel/KPCastleActor.cpp):

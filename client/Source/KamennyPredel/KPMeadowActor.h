@@ -47,6 +47,16 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Meadow")
 	TArray<FVector> Keepouts;
 
+	/** Если размер больше нуля, сажаем не кольцом, а ровным прямоугольником (поле): центр, размер (X, Y) и поворот. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Meadow")
+	FVector RectCenter = FVector::ZeroVector;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Meadow")
+	FVector RectSize = FVector::ZeroVector;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Meadow")
+	float RectYaw = 0.f;
+
 	/** Пересадить всё заново по текущим настройкам. */
 	UFUNCTION(BlueprintCallable, CallInEditor, Category = "Meadow")
 	void Rebuild();

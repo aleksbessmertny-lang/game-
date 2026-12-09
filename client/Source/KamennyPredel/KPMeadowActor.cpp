@@ -44,6 +44,20 @@ void AKPMeadowActor::Rebuild()
 	FRandomStream Rnd(Seed);
 	const FVector2D Shift(Rnd.FRandRange(0.f, 1000.f), Rnd.FRandRange(0.f, 1000.f));
 	int32 Planted = 0;
+	if (RectSize.X > 0.f && RectSize.Y > 0.f)
+	{
+		// поле: ровная густая посадка рядами
+		const FRotator Turn(0.f, RectYaw, 0.f);
+		for (; Planted < Count; ++Planted)
+		{
+			const FVector Local(Rnd.FRandRange(-0.5f, 0.5f) * RectSize.X, Rnd.FRandRange(-0.5f, 0.5f) * RectSize.Y, 0.f);
+			const FVector P = RectCenter + Turn.RotateVector(Local);
+			const float S = Rnd.FRandRange(MinScale, MaxScale);
+			Parts[Rnd.RandRange(0, Parts.Num() - 1)]->AddInstance(FTransform(FRotator(0.f, Rnd.FRandRange(0.f, 360.f), 0.f), FVector(P.X, P.Y, 0.f), FVector(S)));
+		}
+		UE_LOG(LogTemp, Display, TEXT("KP_MEADOW %s: %d"), *GetActorLabel(), Planted);
+		return;
+	}
 	for (int32 Try = 0; Try < Count * 12 && Planted < Count; ++Try)
 	{
 		// ближе к замку гуще: туда смотрит игрок

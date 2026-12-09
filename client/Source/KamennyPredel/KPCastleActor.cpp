@@ -879,6 +879,20 @@ void AKPCastleActor::BeginPlay()
 								.Font(FCoreStyle::GetDefaultFontStyle("Bold", 15))
 							]
 						]
+						+ SHorizontalBox::Slot().AutoWidth().Padding(12, 0, 0, 0)
+						[
+							SNew(SButton)
+							.ContentPadding(FMargin(18, 8))
+							.OnClicked_Lambda([Weak = TWeakObjectPtr<AKPCastleActor>(this)]()
+							{
+								if (Weak.IsValid()) { Weak->SendTrial(); }
+								return FReply::Handled();
+							})
+							[
+								SNew(STextBlock).Text(FText::FromString(TEXT("Пробный штурм")))
+								.Font(FCoreStyle::GetDefaultFontStyle("Bold", 15))
+							]
+						]
 					]
 				]
 			];
@@ -946,6 +960,14 @@ void AKPCastleActor::BeginPlay()
 	RefreshPanel();
 	Focus = Buildings.Num() > 0 ? BuildingCenter(Buildings[0]) : FVector::ZeroVector;
 	FParse::Value(FCommandLine::Get(), TEXT("KPZoom="), Zoom);
+	if (FParse::Param(FCommandLine::Get(), TEXT("KPTestTrial")))
+	{
+		FTimerHandle T;
+		GetWorldTimerManager().SetTimer(T, FTimerDelegate::CreateLambda([Weak = TWeakObjectPtr<AKPCastleActor>(this)]()
+		{
+			if (Weak.IsValid()) { Weak->SendTrial(); }
+		}), 8.f, false);
+	}
 	UpdateCamera();
 
 	ServerUrl = TEXT("http://127.0.0.1:8080");
@@ -1216,6 +1238,15 @@ void AKPCastleActor::ApplyCastle(const TSharedPtr<FJsonObject>& Castle)
 			(*O)->TryGetNumberField(TEXT("size"), Size);
 			B.Size = FMath::Max(1, (int32)Size);
 			(*O)->TryGetBoolField(TEXT("building"), B.bBuilding);
+			const TSharedPtr<FJsonObject>* TowerOrder = nullptr;
+			if ((*O)->TryGetObjectField(TEXT("order"), TowerOrder))
+			{
+				double Hold = 0;
+				(*TowerOrder)->TryGetStringField(TEXT("target"), B.OrderTarget);
+				(*TowerOrder)->TryGetStringField(TEXT("top"), B.OrderTop);
+				(*TowerOrder)->TryGetNumberField(TEXT("hold"), Hold);
+				B.OrderHold = (int32)Hold;
+			}
 			const TSharedPtr<FJsonObject>* Workers = nullptr;
 			if ((*O)->TryGetObjectField(TEXT("workers"), Workers))
 			{
@@ -1403,6 +1434,8 @@ void AKPCastleActor::ApplyCastle(const TSharedPtr<FJsonObject>& Castle)
 		double Power = 0, Left = 0; bool bWarned = false;
 		(*Raid)->TryGetNumberField(TEXT("power"), Power); (*Raid)->TryGetNumberField(TEXT("secondsLeft"), Left);
 		(*Raid)->TryGetBoolField(TEXT("warned"), bWarned);
+		const TSharedPtr<FJsonObject>* RA = nullptr;
+		if ((*Raid)->TryGetObjectField(TEXT("army"), RA)) { RaidArmy = *RA; }
 		WarLine += FString::Printf(TEXT("%s%s силой %d через %d с"), WarLine.IsEmpty() ? TEXT("") : TEXT("   "), bWarned ? TEXT("ИДЁТ НАБЕГ") : TEXT("Набег"), (int32)Power, (int32)Left);
 	}
 	const TSharedPtr<FJsonObject>* Defense = nullptr;
@@ -1418,6 +1451,7 @@ void AKPCastleActor::ApplyCastle(const TSharedPtr<FJsonObject>& Castle)
 	{
 		FString DName, Side;
 		(*DNow)->TryGetStringField(TEXT("name"), DName); (*DNow)->TryGetStringField(TEXT("side"), Side);
+		RaidSide = Side;
 		const FString SideRu = Side == TEXT("north") ? TEXT("с севера") : Side == TEXT("south") ? TEXT("с юга") : Side == TEXT("east") ? TEXT("с востока") : Side == TEXT("west") ? TEXT("с запада") : Side;
 		if (!DName.IsEmpty()) { WarLine += FString::Printf(TEXT("\nВраг сейчас: %s, идёт %s"), *DName, *SideRu); }
 	}
@@ -1672,7 +1706,33 @@ void AKPCastleActor::RefreshPanel()
 				]
 			];
 		}
-		WarRow->SetVisibility(bBarracks || bHospital ? EVisibility::Visible : EVisibility::Collapsed);
+		const bool bTower = B && B->Type == TEXT("tower") && !B->bBuilding;
+		if (bTower)
+		{
+			const TCHAR* Keys[] = { TEXT("nearest"), TEXT("rams"), TEXT("strongest") };
+			const TCHAR* Labels[] = { TEXT("Бить ближнего"), TEXT("Бить тараны"), TEXT("Бить сильнейшего") };
+			for (int32 i = 0; i < 3; ++i)
+			{
+				const FString Key = Keys[i];
+				const FString Id = B->Id;
+				WarRow->AddSlot()
+				[
+					SNew(SButton)
+					.ContentPadding(FMargin(12, 6))
+					.IsEnabled(B->OrderTarget != Key)
+					.OnClicked_Lambda([Weak = TWeakObjectPtr<AKPCastleActor>(this), Key, Id]()
+					{
+						if (Weak.IsValid()) { Weak->OrderUnit = Key; Weak->SendOrder(TEXT("tower_order"), Id); }
+						return FReply::Handled();
+					})
+					[
+						SNew(STextBlock).Text(FText::FromString(Labels[i]))
+						.Font(FCoreStyle::GetDefaultFontStyle("Bold", 12))
+					]
+				];
+			}
+		}
+		WarRow->SetVisibility(bBarracks || bHospital || bTower ? EVisibility::Visible : EVisibility::Collapsed);
 	}
 	if (DemolishButton.IsValid())
 	{
@@ -1699,6 +1759,15 @@ void AKPCastleActor::SendOrder(const FString& Type, const FString& BuildingId, c
 		Body->SetStringField(TEXT("buildingType"), BuildingType);
 		Body->SetNumberField(TEXT("x"), X);
 		Body->SetNumberField(TEXT("y"), Y);
+	}
+	if (Type == TEXT("tower_order"))
+	{
+		if (const FKPBuilding* T = FindBuilding(BuildingId))
+		{
+			Body->SetStringField(TEXT("target"), OrderUnit);
+			Body->SetStringField(TEXT("top"), T->OrderTop.IsEmpty() ? TEXT("far") : *T->OrderTop);
+			Body->SetNumberField(TEXT("hold"), T->OrderHold);
+		}
 	}
 	if (Type == TEXT("train"))
 	{
@@ -1758,6 +1827,47 @@ void AKPCastleActor::FetchReplay(const FString& BattleId)
 			&& FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(S->GetContentAsString()), Obj) && Obj.IsValid())
 		{
 			Weak->StartReplay(Obj);
+		}
+	});
+	Req->ProcessRequest();
+}
+
+void AKPCastleActor::SendTrial()
+{
+	// Пробный штурм: сервер пускает на нынешнюю оборону войско ближайшей осады и отдаёт запись. В замке ничего не меняется.
+	if (Token.IsEmpty() || !RaidArmy.IsValid()) { return; }
+	TSharedRef<FJsonObject> Body = MakeShared<FJsonObject>();
+	Body->SetObjectField(TEXT("attackers"), RaidArmy);
+	if (!RaidSide.IsEmpty()) { Body->SetStringField(TEXT("side"), RaidSide); }
+	FString Raw;
+	FJsonSerializer::Serialize(Body, TJsonWriterFactory<>::Create(&Raw));
+	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Req = FHttpModule::Get().CreateRequest();
+	Req->SetURL(ServerUrl + TEXT("/api/polygon"));
+	Req->SetVerb(TEXT("POST"));
+	Req->SetHeader(TEXT("Content-Type"), TEXT("application/json"));
+	Req->SetHeader(TEXT("Authorization"), TEXT("Bearer ") + Token);
+	Req->SetContentAsString(Raw);
+	Req->SetTimeout(8.f);
+	TWeakObjectPtr<AKPCastleActor> Weak(this);
+	Req->OnProcessRequestComplete().BindLambda([Weak](FHttpRequestPtr R, FHttpResponsePtr S, bool bOk)
+	{
+		TSharedPtr<FJsonObject> Obj;
+		if (!Weak.IsValid()) { return; }
+		if (bOk && S.IsValid() && S->GetResponseCode() == 200
+			&& FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(S->GetContentAsString()), Obj) && Obj.IsValid())
+		{
+			double Reach = 0;
+			Obj->TryGetNumberField(TEXT("reach"), Reach);
+			UE_LOG(LogKP, Display, TEXT("KP_TRIAL reach=%.2f"), Reach);
+			Weak->StartReplay(Obj);
+			Weak->bTrial = true;
+			Weak->Notice = FString::Printf(TEXT("Пробный штурм, в замке ничего не меняется. Враг прошёл %d%% пути к цели"), FMath::RoundToInt32(Reach * 100));
+			Weak->RefreshPanel();
+		}
+		else
+		{
+			Weak->Notice = TEXT("Пробный штурм не получился");
+			Weak->RefreshPanel();
 		}
 	});
 	Req->ProcessRequest();
@@ -1874,7 +1984,8 @@ void AKPCastleActor::BattleTick()
 		{
 			UE_LOG(LogKP, Display, TEXT("KP_BATTLE end"));
 			ClearBattle();
-			Notice = LastBattleLine;
+			if (!bTrial) { Notice = LastBattleLine; }
+			bTrial = false;
 			RefreshPanel();
 		}
 	}

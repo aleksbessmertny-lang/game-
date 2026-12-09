@@ -24,6 +24,9 @@ struct FKPBuilding
 	bool bBuilding = false; // ещё строится: на клетках только леса
 	int32 Size = 1;         // сторона в клетках
 	FString InfoLine;       // работники, выработка
+	FString OrderTarget;    // у башни: в кого стрелять
+	FString OrderTop;
+	int32 OrderHold = 0;
 	// для панели выбранной постройки
 	FString Name;
 	int32 MaxLevel = 1;
@@ -175,6 +178,10 @@ private:
 	float BattleEndHold = 0;
 	FTimerHandle BattleTimer;
 	void SendTrain(const FString& Unit, int32 Count);
+	TSharedPtr<class FJsonObject> RaidArmy;               // состав ближайшей осады: им же идёт пробный штурм
+	FString RaidSide;
+	bool bTrial = false;
+	void SendTrial();
 	void FetchReplay(const FString& BattleId);
 	void StartReplay(const TSharedPtr<class FJsonObject>& Replay);
 	void BattleTick();

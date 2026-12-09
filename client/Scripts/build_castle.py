@@ -108,6 +108,36 @@ for gx in range(GRID_W):
         m = "tile" if (gx + gy) % 2 == 0 else "tile_dark"
         box(cx, cy, 0, CELL - 16, CELL - 16, 6, m, "Земля/Клетки", f"Клетка {gx},{gy}")
 
+# ---------- модели из Blender ----------
+# Модели делает Blender по скриптам из client/Models (*.py -> out/*.glb); здесь они попадают в проект.
+import os
+MODELS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Models", "out")
+
+def import_model(name):
+    src = os.path.join(MODELS_DIR, name + ".glb")
+    if not os.path.exists(src):
+        return
+    dest = "/Game/Models/" + name
+    task = unreal.AssetImportTask()
+    task.set_editor_property("filename", src)
+    task.set_editor_property("destination_path", dest)
+    task.set_editor_property("automated", True)
+    task.set_editor_property("replace_existing", True)
+    task.set_editor_property("save", True)
+    assets.import_asset_tasks([task])
+    reg = unreal.AssetRegistryHelpers.get_asset_registry()
+    for data in reg.get_assets_by_path(dest, recursive=True):
+        asset = data.get_asset()
+        if isinstance(asset, unreal.StaticMesh):
+            # щелчок мышью должен попадать по самой модели, а не по грубой коробке вокруг
+            body = asset.get_editor_property("body_setup")
+            body.set_editor_property("collision_trace_flag", unreal.CollisionTraceFlag.CTF_USE_COMPLEX_AS_SIMPLE)
+            eal.save_loaded_asset(asset)
+            unreal.log("KP_IMPORT " + asset.get_path_name())
+
+for model in ("izba",):
+    import_model(model)
+
 # ---------- замок ----------
 # Постройки, стену и ворота рисует код игры (Source/KamennyPredel/KPCastleActor.cpp):
 # в редакторе — стартовую расстановку, в игре — то, что прислал сервер.
@@ -158,6 +188,11 @@ except Exception as e:
     unreal.log_warning(f"viewport camera: {e}")
 
 CAMERA = cam  # нужна сценарию headless.py для снимка
+# Вторая, временная камера — крупный план построек для проверки моделей; headless.py убирает её после снимка.
+CLOSE_CAMERA = None
+if os.environ.get("KP_BUILD_SCENE") == "1":
+    CLOSE_CAMERA = actors.spawn_actor_from_class(unreal.CameraActor, unreal.Vector(350, -1250, 620), unreal.Rotator(0, -27, 146))
+    CLOSE_CAMERA.set_actor_label("Камера крупного плана (временная)")
 if levels.save_current_level():
     unreal.log("KP_BUILD_OK: сцена замка собрана и сохранена в " + MAP)
 else:

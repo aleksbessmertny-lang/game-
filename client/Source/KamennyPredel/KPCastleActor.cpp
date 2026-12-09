@@ -216,6 +216,33 @@ void AKPCastleActor::Gable(float X, float Y, float Z, float SX, float SY, float 
 	else { LogY(X, Y, Z + Rise + 16, Len + Ov * 2 + 20, 22, 1); }
 }
 
+/** Ставит готовую модель из Blender (client/Models). Возвращает false, если модели в проекте нет. */
+bool AKPCastleActor::Model(const TCHAR* Name, float X, float Y, float Z, float Scale, float Yaw)
+{
+	const FString Path = FString::Printf(TEXT("/Game/Models/%s/%s/StaticMeshes/%s.%s"), Name, Name, Name, Name);
+	UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, *Path, nullptr, LOAD_NoWarn | LOAD_Quiet);
+	if (!Mesh)
+	{
+		return false;
+	}
+	UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
+	C->CreationMethod = bInConstruction ? EComponentCreationMethod::UserConstructionScript : EComponentCreationMethod::Instance;
+	C->SetMobility(EComponentMobility::Movable);
+	C->SetStaticMesh(Mesh);
+	C->SetupAttachment(GetRootComponent());
+	C->SetRelativeLocation(FVector(X, Y, Z));
+	C->SetRelativeRotation(FRotator(0, Yaw, 0));
+	C->SetRelativeScale3D(FVector(Scale));
+	C->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	C->SetCollisionResponseToAllChannels(ECR_Block);
+	C->RegisterComponent();
+	if (!PartOwnerId.IsEmpty())
+	{
+		PartOwners.Add(C, PartOwnerId);
+	}
+	return true;
+}
+
 void AKPCastleActor::Box(float X, float Y, float Z, float SX, float SY, float SZ, const TCHAR* Material)
 {
 	Part(CubeMesh, FVector(X, Y, Z), FVector(SX, SY, SZ), Material);
@@ -314,7 +341,14 @@ void AKPCastleActor::BuildOne(const FKPBuilding& B)
 	}
 	else if (B.Type == TEXT("house"))
 	{
-		// изба с крыльцом и трубой
+		// изба: модель из Blender (Models/izba.py); с уровнем подрастает
+		const float S = 1.0f * (1.f + 0.07f * FMath::Clamp(B.Level - 1, 0, 9));
+		if (Model(TEXT("izba"), X, Y + 40, 6, S))
+		{
+			Top = 330 * S;
+		}
+		else
+		{
 		const float W = LogWalls(X - 20, Y, 6, 210, 250, 130 * K);
 		Gable(X - 20, Y, W, 210, 250, 130, true);
 		Box(X + 115, Y + 60, 6, 70, 90, 40, TEXT("plank_a"));
@@ -323,6 +357,7 @@ void AKPCastleActor::BuildOne(const FKPBuilding& B)
 		Cyl(X + 145, Y + 100, 40, 12, 112, TEXT("log_b"));
 		Box(X - 60, Y - 50, W + 60, 34, 34, 120, TEXT("stone_dark"));
 		Top = W + 150;
+		}
 	}
 	else if (B.Type == TEXT("barracks"))
 	{

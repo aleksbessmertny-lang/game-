@@ -78,6 +78,7 @@ private:
 	void LogY(float X, float Y, float Z, float Len, float D, int32 Tint);
 	float LogWalls(float X, float Y, float Z, float SX, float SY, float H, float D = 30.f);
 	void Gable(float X, float Y, float Z, float SX, float SY, float Rise, bool bRidgeAlongX, float D = 30.f);
+	bool Model(const TCHAR* Name, float X, float Y, float Z, float Scale, float Yaw = 0.f);
 	void LevelPips(float X, float Y, int32 Level);
 	void Scaffold(float X, float Y, float Half, float H);
 	void SelectionFrame(float X, float Y, float Half);

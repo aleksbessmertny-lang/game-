@@ -251,7 +251,29 @@ def free_spot(x, y):
         return False
     return not any(abs(x - fx) < fw / 2 + 350 and abs(y - fy) < fh / 2 + 350 for fx, fy, fw, fh, _ in FIELDS)
 
+# Ели из набора Project Nature (Fab), если он поставлен: (сетка, высота в см). Иначе свои модели из Blender.
+SPRUCE_DIR = "/Game/PN_interactiveSpruceForest/Meshes"
+PACK_BIG, PACK_SMALL = [], []
+for sub, names, bucket in (("full/low", [f"spruce_full_0{i}_low" for i in (1, 2, 3)], PACK_BIG),
+                           ("half/low", [f"spruce_half_0{i}_low" for i in (1, 2, 3, 4)], PACK_BIG),
+                           ("small", [f"spruce_small_0{i}" for i in range(1, 8)], PACK_SMALL)):
+    for n in names:
+        if eal.does_asset_exist(f"{SPRUCE_DIR}/{sub}/{n}"):
+            m = unreal.load_asset(f"{SPRUCE_DIR}/{sub}/{n}")
+            bb = m.get_bounding_box()
+            bucket.append((m, bb.max.z - bb.min.z))
+            unreal.log(f"KP_SPRUCE {n} высота {bb.max.z - bb.min.z:.0f}")
+
 def plant(x, y, kinds, k=1.0):
+    if PACK_BIG:
+        small = PACK_SMALL and (kinds is TREES[3:] or rnd.random() < 0.2)
+        m, h = rnd.choice(PACK_SMALL if small else PACK_BIG)
+        target = rnd.uniform(250, 600) if small else rnd.uniform(1100, 2000) * k
+        a = actors.spawn_actor_from_object(m, unreal.Vector(x, y, 0), unreal.Rotator(0, 0, rnd.uniform(0, 360)))
+        s = min(target / h, 1.6)
+        a.set_actor_scale3d(unreal.Vector(s, s, s))
+        a.set_folder_path("Окрестности/Деревья")
+        return
     a = actors.spawn_actor_from_object(model_mesh(rnd.choice(kinds)), unreal.Vector(x, y, 0), unreal.Rotator(0, 0, rnd.uniform(0, 360)))
     s = k * rnd.uniform(0.65, 1.1)
     a.set_actor_scale3d(unreal.Vector(s, s, s * rnd.uniform(0.9, 1.15)))
@@ -269,7 +291,7 @@ for _ in range(6000):
         dense *= 0.25                       # со стороны ворот открытое поле
     if rnd.random() > 0.15 + 0.85 * dense or not free_spot(x, y):
         continue
-    plant(x, y, TREES[:3] if rnd.random() < 0.35 + 0.5 * dense else TREES[3:], 1.0 + 0.4 * dense)
+    plant(x, y, TREES[:3] if rnd.random() < 0.35 + 0.5 * dense else TREES[3:4], 1.0 + 0.4 * dense)
     planted += 1
 # несколько рощиц у самой стены
 for gx, gy in ((-2300, -2100), (-2500, 2400), (900, -2700), (1900, 3300)):

@@ -213,7 +213,7 @@ def import_model(name):
             unreal.log("KP_IMPORT " + asset.get_path_name())
 
 TREES = ("spruce1", "spruce2", "spruce3", "leafy1", "leafy2", "leafy3")
-for model in ("izba", "wall", "tower", "gate", "warehouse", "barracks", "bakery", "mill", "farm") + TREES:
+for model in ("izba", "wall", "tower", "gate", "warehouse", "barracks", "bakery", "mill", "farm", "well", "cart", "woodshed", "trough") + TREES:
     import_model(model)
 
 # ---------- окрестности ----------
@@ -353,6 +353,21 @@ meadow("Высокая трава", pack_meshes(GRASS_DIR, ["grass_12_11_mesh", 
        3500, 1520, 5500, 1.4, 2.4, 4, 0.9)
 meadow("Цветы", pack_meshes(FLOWER_DIR, ["flower_17_01", "flower_12_01", "flower_10_02", "flower_17_02", "flower_02_02", "flower_07_02"]),
        3500, 1520, 4500, 1.6, 2.6, 5, 0.95)
+# двор: трава полосами под стенами (там не ходят) и редкими кустиками по свободной части
+YARD_GRASS = pack_meshes(GRASS_DIR, ["lowGrass_04_01_SM", "lowGrass_09_01_SM", "lowGrass_08_01_SM", "grass_09_09_mesh"])
+STRIPS = [(-1235, 0, 150, 2500), (0, 1235, 2500, 150), (0, -1235, 2500, 150), (1235, 760, 150, 960), (1235, -760, 150, 960)]
+for i, (sx, sy, sw, sh) in enumerate(STRIPS):
+    meadow(f"Трава под стеной {i + 1}", YARD_GRASS, int(sw * sh / 10000 * 9), 0, 0, 0.8, 1.6, 40 + i, 0, rect=(sx, sy, sw, sh, 0))
+meadow("Трава во дворе", YARD_GRASS, 260, 0, 0, 0.6, 1.1, 50, 0, rect=(400, 400, 1500, 1500, 0))
+
+# предметы во дворе (модели client/Models/props.py). Стоят на свободных клетках стартового замка;
+# когда игрок сможет строить на любой клетке, их надо будет убирать с занятой.
+for name, px, py, yaw in (("well", 150, 150, 20), ("cart", 820, -620, 35), ("woodshed", -1080, 520, 90), ("trough", 380, 1010, 0)):
+    mesh = model_mesh(name)
+    if mesh:
+        pa = actors.spawn_actor_from_object(mesh, unreal.Vector(px, py, 6), unreal.Rotator(0, 0, yaw))
+        pa.set_actor_label(name); pa.set_folder_path("Двор")
+
 # поля: густая высокая трава поверх пашни
 CROP = pack_meshes(GRASS_DIR, ["grass_12_11_mesh", "grass_12_12_mesh", "lowGrass_10_01_SM"])
 for i, (fx, fy, fw, fh, yaw) in enumerate(FIELDS):

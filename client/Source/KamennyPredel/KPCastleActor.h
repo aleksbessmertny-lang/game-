@@ -152,5 +152,29 @@ private:
 	TSharedPtr<SWrapBox> BuildRow;
 	TSharedPtr<SWidget> DemolishButton;
 	FString Notice;
+	TSharedPtr<SWrapBox> WarRow;
+
+	// ----- войско и бой -----
+	TArray<FKPOffer> Units;                               // кого можно обучить: решает сервер
+	int32 WoundedNow = 0;
+	FString OrderUnit;                                    // род войск для приказа train
+	int32 OrderCount = 0;
+	FString LastBattleId;
+	FString LastBattleLine;
+	bool bBattlesSeen = false;
+	struct FKPFighter { bool bAttacker = false; bool bDead = false; FVector Pos; FVector To; float Speed = 0; TWeakObjectPtr<UStaticMeshComponent> Body; };
+	TMap<int32, FKPFighter> Fighters;
+	TArray<TSharedPtr<class FJsonValue>> BattleEvents;
+	int32 NextEvent = 0;
+	float BattleTime = 0;
+	float StepSeconds = 0.5f;
+	float BattleEndHold = 0;
+	FTimerHandle BattleTimer;
+	void SendTrain(const FString& Unit, int32 Count);
+	void FetchReplay(const FString& BattleId);
+	void StartReplay(const TSharedPtr<class FJsonObject>& Replay);
+	void BattleTick();
+	void ClearBattle();
+	FVector LandPos(double X, double Y) const;
 	void SetStatus(const FString& Text);
 };

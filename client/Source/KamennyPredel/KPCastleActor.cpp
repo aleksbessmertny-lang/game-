@@ -582,7 +582,7 @@ void AKPCastleActor::Rebuild()
 	GetComponents<UStaticMeshComponent>(Old);
 	for (UStaticMeshComponent* C : Old)
 	{
-		C->DestroyComponent();
+		if (!C->ComponentHasTag(TEXT("battle"))) { C->DestroyComponent(); }
 	}
 	PartOwners.Reset();
 
@@ -736,6 +736,13 @@ void AKPCastleActor::BeginPlay()
 							SAssignNew(BuildRow, SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(8, 8))
 						]
 					]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 8)
+					[
+						SNew(SBox).MaxDesiredWidth(1100.f)
+						[
+							SAssignNew(WarRow, SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(8, 8))
+						]
+					]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 12, 0, 0)
 					[
 						SNew(SHorizontalBox)
@@ -778,6 +785,34 @@ void AKPCastleActor::BeginPlay()
 							})
 							[
 								SNew(STextBlock).Text(FText::FromString(TEXT("Собрать всё")))
+								.Font(FCoreStyle::GetDefaultFontStyle("Bold", 15))
+							]
+						]
+						+ SHorizontalBox::Slot().AutoWidth().Padding(12, 0, 0, 0)
+						[
+							SNew(SButton)
+							.ContentPadding(FMargin(18, 8))
+							.OnClicked_Lambda([Weak = TWeakObjectPtr<AKPCastleActor>(this)]()
+							{
+								if (Weak.IsValid() && !Weak->LastBattleId.IsEmpty()) { Weak->FetchReplay(Weak->LastBattleId); }
+								return FReply::Handled();
+							})
+							[
+								SNew(STextBlock).Text(FText::FromString(TEXT("Показать последний бой")))
+								.Font(FCoreStyle::GetDefaultFontStyle("Bold", 15))
+							]
+						]
+						+ SHorizontalBox::Slot().AutoWidth().Padding(12, 0, 0, 0)
+						[
+							SNew(SButton)
+							.ContentPadding(FMargin(18, 8))
+							.OnClicked_Lambda([Weak = TWeakObjectPtr<AKPCastleActor>(this)]()
+							{
+								if (Weak.IsValid()) { Weak->SendOrder(TEXT("call_raid"), FString()); }
+								return FReply::Handled();
+							})
+							[
+								SNew(STextBlock).Text(FText::FromString(TEXT("Позвать набег (проверка)")))
 								.Font(FCoreStyle::GetDefaultFontStyle("Bold", 15))
 							]
 						]
@@ -871,6 +906,8 @@ void AKPCastleActor::EndPlay(const EEndPlayReason::Type Reason)
 	PanelText.Reset();
 	NoticeText.Reset();
 	BuildRow.Reset();
+	WarRow.Reset();
+	GetWorldTimerManager().ClearTimer(BattleTimer);
 	DemolishButton.Reset();
 	UpgradeButton.Reset();
 	Super::EndPlay(Reason);
@@ -1263,6 +1300,27 @@ void AKPCastleActor::ApplyCastle(const TSharedPtr<FJsonObject>& Castle)
 		(*Army)->TryGetNumberField(TEXT("soldiers"), Sol); (*Army)->TryGetNumberField(TEXT("power"), Power);
 		(*Army)->TryGetNumberField(TEXT("training"), Training); (*Army)->TryGetNumberField(TEXT("wounded"), Wounded);
 		WarLine = FString::Printf(TEXT("Воинов %d, сила %d"), (int32)Sol, (int32)Power);
+		WoundedNow = (int32)Wounded;
+		Units.Reset();
+		const TArray<TSharedPtr<FJsonValue>>* UnitList = nullptr;
+		if ((*Army)->TryGetArrayField(TEXT("units"), UnitList))
+		{
+			for (const TSharedPtr<FJsonValue>& V : *UnitList)
+			{
+				const TSharedPtr<FJsonObject>* O = nullptr;
+				FKPOffer Item;
+				if (!V->TryGetObject(O) || !(*O)->TryGetStringField(TEXT("type"), Item.Type)) { continue; }
+				FString UName = Item.Type, Blocked;
+				(*O)->TryGetStringField(TEXT("name"), UName);
+				double UPower = 0;
+				(*O)->TryGetNumberField(TEXT("power"), UPower);
+				Item.Label = FString::Printf(TEXT("%s, сила %d"), *UName, (int32)UPower);
+				const TSharedPtr<FJsonObject>* Cost = nullptr;
+				if ((*O)->TryGetStringField(TEXT("blockedBy"), Blocked) && !Blocked.IsEmpty()) { Item.bBlocked = true; Item.Label += TEXT("\n") + Blocked; }
+				else if ((*O)->TryGetObjectField(TEXT("cost"), Cost)) { Item.Label += TEXT("\n") + CostLine(*Cost); }
+				Units.Add(Item);
+			}
+		}
 		if (Training > 0) { WarLine += FString::Printf(TEXT(", учатся %d"), (int32)Training); }
 		if (Wounded > 0) { WarLine += FString::Printf(TEXT(", раненых %d"), (int32)Wounded); }
 	}
@@ -1274,6 +1332,34 @@ void AKPCastleActor::ApplyCastle(const TSharedPtr<FJsonObject>& Castle)
 		WarLine += FString::Printf(TEXT("%s%s силой %d через %d с"), WarLine.IsEmpty() ? TEXT("") : TEXT("   "), bWarned ? TEXT("ИДЁТ НАБЕГ") : TEXT("Набег"), (int32)Power, (int32)Left);
 	}
 	if (!WarLine.IsEmpty()) { Text += TEXT("\n") + WarLine; }
+	// Бои: исход считает сервер; клиент только показывает запись.
+	const TArray<TSharedPtr<FJsonValue>>* Battles = nullptr;
+	FString NewestId;
+	if (Castle->TryGetArrayField(TEXT("battles"), Battles) && Battles->Num() > 0)
+	{
+		const TSharedPtr<FJsonObject>* O = nullptr;
+		if ((*Battles)[0]->TryGetObject(O))
+		{
+			(*O)->TryGetStringField(TEXT("id"), NewestId);
+			FString ResultName;
+			(*O)->TryGetStringField(TEXT("resultName"), ResultName);
+			double Att = 0, Def = 0, SA = 0, SD = 0;
+			(*O)->TryGetNumberField(TEXT("attackers"), Att); (*O)->TryGetNumberField(TEXT("defenders"), Def);
+			const TSharedPtr<FJsonObject>* Sur = nullptr;
+			if ((*O)->TryGetObjectField(TEXT("survivors"), Sur))
+			{
+				(*Sur)->TryGetNumberField(TEXT("attackers"), SA); (*Sur)->TryGetNumberField(TEXT("defenders"), SD);
+			}
+			LastBattleLine = FString::Printf(TEXT("Последний бой: %s. Врагов было %d, осталось %d. Наших было %d, осталось %d"), *ResultName, (int32)Att, (int32)SA, (int32)Def, (int32)SD);
+		}
+	}
+	if (!NewestId.IsEmpty() && NewestId != LastBattleId)
+	{
+		LastBattleId = NewestId;
+		if (bBattlesSeen) { FetchReplay(NewestId); } // новый бой случился при нас: показываем
+	}
+	bBattlesSeen = true;
+	if (!LastBattleLine.IsEmpty()) { Text += TEXT("\n") + LastBattleLine; }
 	if (!QueueLine.IsEmpty())
 	{
 		Text += TEXT("\n") + QueueLine;
@@ -1438,6 +1524,55 @@ void AKPCastleActor::RefreshPanel()
 		}
 		BuildRow->SetVisibility(bCell ? EVisibility::Visible : EVisibility::Collapsed);
 	}
+	if (WarRow.IsValid())
+	{
+		WarRow->ClearChildren();
+		const bool bBarracks = B && B->Type == TEXT("barracks") && !B->bBuilding;
+		const bool bHospital = B && B->Type == TEXT("hospital") && !B->bBuilding;
+		if (bBarracks)
+		{
+			for (const FKPOffer& U : Units)
+			{
+				for (int32 Count : { 1, 5 })
+				{
+					const FString Type = U.Type;
+					WarRow->AddSlot()
+					[
+						SNew(SButton)
+						.ContentPadding(FMargin(12, 6))
+						.IsEnabled(!U.bBlocked)
+						.OnClicked_Lambda([Weak = TWeakObjectPtr<AKPCastleActor>(this), Type, Count]()
+						{
+							if (Weak.IsValid()) { Weak->SendTrain(Type, Count); }
+							return FReply::Handled();
+						})
+						[
+							SNew(STextBlock).Text(FText::FromString(Count == 1 ? TEXT("Обучить: ") + U.Label : FString(TEXT("Сразу 5"))))
+							.Font(FCoreStyle::GetDefaultFontStyle("Bold", 12))
+						]
+					];
+				}
+			}
+		}
+		if (bHospital && WoundedNow > 0)
+		{
+			WarRow->AddSlot()
+			[
+				SNew(SButton)
+				.ContentPadding(FMargin(12, 6))
+				.OnClicked_Lambda([Weak = TWeakObjectPtr<AKPCastleActor>(this)]()
+				{
+					if (Weak.IsValid()) { Weak->SendOrder(TEXT("heal"), FString()); }
+					return FReply::Handled();
+				})
+				[
+					SNew(STextBlock).Text(FText::FromString(FString::Printf(TEXT("Вылечить раненых сразу (%d), за хлеб"), WoundedNow)))
+					.Font(FCoreStyle::GetDefaultFontStyle("Bold", 12))
+				]
+			];
+		}
+		WarRow->SetVisibility(bBarracks || bHospital ? EVisibility::Visible : EVisibility::Collapsed);
+	}
 	if (DemolishButton.IsValid())
 	{
 		DemolishButton->SetVisibility(B && B->Type != TEXT("keep") ? EVisibility::Visible : EVisibility::Collapsed);
@@ -1464,6 +1599,11 @@ void AKPCastleActor::SendOrder(const FString& Type, const FString& BuildingId, c
 		Body->SetNumberField(TEXT("x"), X);
 		Body->SetNumberField(TEXT("y"), Y);
 	}
+	if (Type == TEXT("train"))
+	{
+		Body->SetStringField(TEXT("unit"), OrderUnit);
+		Body->SetNumberField(TEXT("count"), OrderCount);
+	}
 	FString Raw;
 	FJsonSerializer::Serialize(Body, TJsonWriterFactory<>::Create(&Raw));
 
@@ -1481,6 +1621,162 @@ void AKPCastleActor::SendOrder(const FString& Type, const FString& BuildingId, c
 	});
 	Req->ProcessRequest();
 	UE_LOG(LogKP, Display, TEXT("KP_ORDER %s %s%s"), *Type, *BuildingId, *BuildingType);
+}
+
+void AKPCastleActor::SendTrain(const FString& Unit, int32 Count)
+{
+	OrderUnit = Unit;
+	OrderCount = Count;
+	UE_LOG(LogKP, Display, TEXT("KP_ORDER train %s %d"), *Unit, Count);
+	SendOrder(TEXT("train"), FString());
+}
+
+// ---------------------------------------------------------------- бой
+// Сервер присылает запись: кто где стоял и что делал на каждом шаге. Клиент её только проигрывает.
+
+FVector AKPCastleActor::LandPos(double X, double Y) const
+{
+	const float OX = -GridHeight * CellSize / 2 + CellSize / 2;
+	const float OY = -GridWidth * CellSize / 2 + CellSize / 2;
+	return FVector(OX + (LandFrom + Y) * CellSize, OY + (LandFrom + X) * CellSize, 0.f);
+}
+
+void AKPCastleActor::FetchReplay(const FString& BattleId)
+{
+	if (Token.IsEmpty()) { return; }
+	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Req = FHttpModule::Get().CreateRequest();
+	Req->SetURL(ServerUrl + TEXT("/api/battle/") + BattleId + TEXT("/replay"));
+	Req->SetVerb(TEXT("GET"));
+	Req->SetHeader(TEXT("Authorization"), TEXT("Bearer ") + Token);
+	Req->SetTimeout(8.f);
+	TWeakObjectPtr<AKPCastleActor> Weak(this);
+	Req->OnProcessRequestComplete().BindLambda([Weak](FHttpRequestPtr R, FHttpResponsePtr S, bool bOk)
+	{
+		TSharedPtr<FJsonObject> Obj;
+		if (Weak.IsValid() && bOk && S.IsValid() && S->GetResponseCode() == 200
+			&& FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(S->GetContentAsString()), Obj) && Obj.IsValid())
+		{
+			Weak->StartReplay(Obj);
+		}
+	});
+	Req->ProcessRequest();
+}
+
+void AKPCastleActor::ClearBattle()
+{
+	GetWorldTimerManager().ClearTimer(BattleTimer);
+	for (TPair<int32, FKPFighter>& It : Fighters)
+	{
+		if (It.Value.Body.IsValid()) { It.Value.Body->DestroyComponent(); }
+	}
+	Fighters.Reset();
+	BattleEvents.Reset();
+	NextEvent = 0;
+}
+
+void AKPCastleActor::StartReplay(const TSharedPtr<FJsonObject>& Replay)
+{
+	ClearBattle();
+	double Step = 0.5;
+	Replay->TryGetNumberField(TEXT("stepSeconds"), Step);
+	StepSeconds = FMath::Max(0.05f, (float)Step);
+	const TArray<TSharedPtr<FJsonValue>>* UnitList = nullptr;
+	const TArray<TSharedPtr<FJsonValue>>* Events = nullptr;
+	if (!Replay->TryGetArrayField(TEXT("units"), UnitList) || !Replay->TryGetArrayField(TEXT("events"), Events)) { return; }
+	const FString Saved = PartOwnerId;
+	PartOwnerId.Reset();
+	FVector Sum = FVector::ZeroVector;
+	for (const TSharedPtr<FJsonValue>& V : *UnitList)
+	{
+		const TSharedPtr<FJsonObject>* O = nullptr;
+		if (!V->TryGetObject(O)) { continue; }
+		double Id = 0, X = 0, Y = 0;
+		FString Team, Type;
+		(*O)->TryGetNumberField(TEXT("id"), Id); (*O)->TryGetNumberField(TEXT("x"), X); (*O)->TryGetNumberField(TEXT("y"), Y);
+		(*O)->TryGetStringField(TEXT("team"), Team); (*O)->TryGetStringField(TEXT("type"), Type);
+		FKPFighter F;
+		F.bAttacker = Team == TEXT("a");
+		F.Pos = F.To = LandPos(X, Y);
+		// враги красные, свои золотые; всадник крупнее, таран — брус, лучник тоньше
+		const TCHAR* Mat = F.bAttacker ? TEXT("flag") : TEXT("gold");
+		FVector Size(60, 60, 150);
+		UStaticMesh* Mesh = CylMesh;
+		if (Type == TEXT("knight")) { Size = FVector(90, 90, 200); }
+		else if (Type == TEXT("archer")) { Size = FVector(45, 45, 150); }
+		else if (Type == TEXT("ram")) { Size = FVector(220, 90, 90); Mesh = CubeMesh; }
+		UStaticMeshComponent* C = Part(Mesh, F.Pos, Size, Mat);
+		C->ComponentTags.Add(TEXT("battle"));
+		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		F.Body = C;
+		Fighters.Add((int32)Id, F);
+		Sum += F.Pos;
+	}
+	PartOwnerId = Saved;
+	BattleEvents = *Events;
+	BattleTime = 0;
+	BattleEndHold = 0;
+	UE_LOG(LogKP, Display, TEXT("KP_BATTLE start units=%d events=%d"), Fighters.Num(), BattleEvents.Num());
+	if (Fighters.Num() > 0)
+	{
+		Focus = Sum / Fighters.Num();
+		Zoom = FMath::Max(Zoom, 3600.f);
+		UpdateCamera();
+	}
+	Notice = TEXT("Идёт бой. Красные враги, золотые наши");
+	RefreshPanel();
+	GetWorldTimerManager().SetTimer(BattleTimer, this, &AKPCastleActor::BattleTick, 0.03f, true);
+}
+
+void AKPCastleActor::BattleTick()
+{
+	const float Dt = 0.03f;
+	BattleTime += Dt;
+	const float PlayStep = StepSeconds / 2.f; // показываем вдвое быстрее, чем шло на сервере
+	const int32 NowStep = FMath::FloorToInt32(BattleTime / PlayStep);
+	while (NextEvent < BattleEvents.Num())
+	{
+		const TArray<TSharedPtr<FJsonValue>>* E = nullptr;
+		if (!BattleEvents[NextEvent]->TryGetArray(E) || E->Num() < 5) { ++NextEvent; continue; }
+		if ((int32)(*E)[1]->AsNumber() > NowStep) { break; }
+		const FString Kind = (*E)[0]->AsString();
+		if (Kind == TEXT("move"))
+		{
+			if (FKPFighter* F = Fighters.Find((int32)(*E)[2]->AsNumber()))
+			{
+				F->To = LandPos((*E)[3]->AsNumber(), (*E)[4]->AsNumber());
+				F->Speed = FVector::Dist(F->Pos, F->To) / PlayStep;
+			}
+		}
+		else if (Kind == TEXT("hit") && (*E)[3]->Type == EJson::Number && (*E)[4]->AsNumber() <= 0)
+		{
+			// воин пал
+			if (FKPFighter* F = Fighters.Find((int32)(*E)[3]->AsNumber()))
+			{
+				F->bDead = true;
+				if (F->Body.IsValid()) { F->Body->DestroyComponent(); }
+			}
+		}
+		++NextEvent;
+	}
+	for (TPair<int32, FKPFighter>& It : Fighters)
+	{
+		FKPFighter& F = It.Value;
+		if (F.bDead || !F.Body.IsValid() || F.Pos.Equals(F.To, 0.5f)) { continue; }
+		F.Pos = FMath::VInterpConstantTo(F.Pos, F.To, Dt, F.Speed);
+		FVector L = F.Body->GetRelativeLocation();
+		F.Body->SetRelativeLocation(FVector(F.Pos.X, F.Pos.Y, L.Z));
+	}
+	if (NextEvent >= BattleEvents.Num())
+	{
+		BattleEndHold += Dt;
+		if (BattleEndHold > 3.f)
+		{
+			UE_LOG(LogKP, Display, TEXT("KP_BATTLE end"));
+			ClearBattle();
+			Notice = LastBattleLine;
+			RefreshPanel();
+		}
+	}
 }
 
 void AKPCastleActor::OnOrder(FHttpRequestPtr Req, FHttpResponsePtr Res, bool bOk)

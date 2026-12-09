@@ -582,14 +582,36 @@ void AKPCastleActor::Rebuild()
 	GetComponents<UStaticMeshComponent>(Old);
 	for (UStaticMeshComponent* C : Old)
 	{
-		if (!C->ComponentHasTag(TEXT("battle"))) { C->DestroyComponent(); }
+		if (!C->ComponentHasTag(TEXT("battle")) && !C->ComponentHasTag(TEXT("terrain"))) { C->DestroyComponent(); }
 	}
 	PartOwners.Reset();
 
 	for (const FKPBuilding& B : Buildings)
 	{
 		if (B.X < 0 || B.Y < 0 || B.Type == TEXT("wall") || B.Type == TEXT("gate")) { continue; }
-		if (B.bBuilding || B.Level <= 0)
+		if (B.Type == TEXT("road") || B.Type == TEXT("moat") || B.Type == TEXT("pit"))
+		{
+			// дорога, ров и волчья яма занимают одну клетку и лежат на земле
+			PartOwnerId = B.Id;
+			const FVector C = CellCenter(B.X, B.Y);
+			if (B.Type == TEXT("road"))
+			{
+				Box(C.X, C.Y, 4, CellSize, CellSize, 8, TEXT("plank_b"));
+			}
+			else if (B.Type == TEXT("moat"))
+			{
+				Box(C.X, C.Y, 4, CellSize, CellSize, 6, TEXT("log_dark"));
+				for (int32 s = -1; s <= 1; s += 2) { Box(C.X + s * (CellSize / 2 - 14), C.Y, 4, 28, CellSize, 26, TEXT("stone_dark")); }
+			}
+			else
+			{
+				Box(C.X, C.Y, 4, CellSize - 30, CellSize - 30, 6, TEXT("log_dark"));
+				for (int32 i = 0; i < 9; ++i) { Cone(C.X - 50 + (i % 3) * 50, C.Y - 50 + (i / 3) * 50, 6, 16, 60, TEXT("wood")); }
+			}
+			if (B.Id == SelectedId) { SelectionFrame(C.X, C.Y, CellSize / 2 + 8); }
+			PartOwnerId.Reset();
+		}
+		else if (B.bBuilding || B.Level <= 0)
 		{
 			// ещё строится: настил и леса на всём участке
 			PartOwnerId = B.Id;
@@ -611,6 +633,47 @@ void AKPCastleActor::Rebuild()
 		const FVector C = CellCenter(SelCellX, SelCellY);
 		Box(C.X, C.Y, 6, CellSize - 30, CellSize - 30, 6, TEXT("gold"));
 		SelectionFrame(C.X + CellSize / 2, C.Y + CellSize / 2, CellSize - 6);
+	}
+}
+
+TCHAR AKPCastleActor::TerrainAt(int32 X, int32 Y) const
+{
+	const int32 Row = Y - LandFrom, Col = X - LandFrom;
+	return Terrain.IsValidIndex(Row) && Col >= 0 && Col < Terrain[Row].Len() ? Terrain[Row][Col] : TEXT('.');
+}
+
+void AKPCastleActor::BuildTerrain()
+{
+	// Лес и скалы на своей земле: где они, решает сервер. Строить на них нельзя.
+	TArray<UStaticMeshComponent*> Old;
+	GetComponents<UStaticMeshComponent>(Old);
+	for (UStaticMeshComponent* C : Old)
+	{
+		if (C->ComponentHasTag(TEXT("terrain"))) { C->DestroyComponent(); }
+	}
+	UStaticMesh* Trees[] = { LoadModel(TEXT("spruce1")), LoadModel(TEXT("spruce2")), LoadModel(TEXT("spruce3")) };
+	UStaticMesh* Rock = LoadModel(TEXT("rock"));
+	FRandomStream Rnd(7);
+	for (int32 Row = 0; Row < Terrain.Num(); ++Row)
+	{
+		for (int32 Col = 0; Col < Terrain[Row].Len(); ++Col)
+		{
+			const TCHAR T = Terrain[Row][Col];
+			UStaticMesh* Mesh = T == TEXT('f') ? Trees[Rnd.RandRange(0, 2)] : T == TEXT('r') ? Rock : nullptr;
+			const float Yaw = Rnd.FRandRange(0.f, 360.f), K = Rnd.FRandRange(0.8f, 1.2f);
+			const float JX = Rnd.FRandRange(-40.f, 40.f), JY = Rnd.FRandRange(-40.f, 40.f);
+			if (!Mesh) { continue; }
+			UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
+			C->SetMobility(EComponentMobility::Movable);
+			C->SetStaticMesh(Mesh);
+			C->SetupAttachment(GetRootComponent());
+			C->SetRelativeLocation(CellCenter(LandFrom + Col, LandFrom + Row) + (T == TEXT('f') ? FVector(JX, JY, 0) : FVector::ZeroVector));
+			C->SetRelativeRotation(FRotator(0, Yaw, 0));
+			C->SetRelativeScale3D(FVector(T == TEXT('f') ? 0.5f * K : 1.15f * K));
+			C->SetCollisionEnabled(ECollisionEnabled::NoCollision); // щелчок проходит до земли, клетку считаем по ней
+			C->ComponentTags.Add(TEXT("terrain"));
+			C->RegisterComponent();
+		}
 	}
 }
 
@@ -1204,6 +1267,17 @@ void AKPCastleActor::ApplyCastle(const TSharedPtr<FJsonObject>& Castle)
 			LandFrom = (int32)From; LandTo = (int32)To;
 		}
 	}
+	TArray<FString> Rows;
+	if (Castle->TryGetStringArrayField(TEXT("terrain"), Rows))
+	{
+		const FString Sig = FString::Join(Rows, TEXT("|"));
+		if (Sig != TerrainShown)
+		{
+			TerrainShown = Sig;
+			Terrain = Rows;
+			BuildTerrain();
+		}
+	}
 	Buildable.Reset();
 	const TArray<TSharedPtr<FJsonValue>>* Offer = nullptr;
 	if (Castle->TryGetArrayField(TEXT("buildable"), Offer))
@@ -1331,6 +1405,22 @@ void AKPCastleActor::ApplyCastle(const TSharedPtr<FJsonObject>& Castle)
 		(*Raid)->TryGetBoolField(TEXT("warned"), bWarned);
 		WarLine += FString::Printf(TEXT("%s%s силой %d через %d с"), WarLine.IsEmpty() ? TEXT("") : TEXT("   "), bWarned ? TEXT("ИДЁТ НАБЕГ") : TEXT("Набег"), (int32)Power, (int32)Left);
 	}
+	const TSharedPtr<FJsonObject>* Defense = nullptr;
+	if (Castle->TryGetObjectField(TEXT("defense"), Defense))
+	{
+		double Used = 0, Budget = 0;
+		(*Defense)->TryGetNumberField(TEXT("used"), Used); (*Defense)->TryGetNumberField(TEXT("budget"), Budget);
+		WarLine += FString::Printf(TEXT("   Оборона %s из %d"), *FString::SanitizeFloat(Used, 0), (int32)Budget);
+	}
+	const TSharedPtr<FJsonObject>* Doctrine = nullptr;
+	const TSharedPtr<FJsonObject>* DNow = nullptr;
+	if (Castle->TryGetObjectField(TEXT("doctrine"), Doctrine) && (*Doctrine)->TryGetObjectField(TEXT("now"), DNow))
+	{
+		FString DName, Side;
+		(*DNow)->TryGetStringField(TEXT("name"), DName); (*DNow)->TryGetStringField(TEXT("side"), Side);
+		const FString SideRu = Side == TEXT("north") ? TEXT("с севера") : Side == TEXT("south") ? TEXT("с юга") : Side == TEXT("east") ? TEXT("с востока") : Side == TEXT("west") ? TEXT("с запада") : Side;
+		if (!DName.IsEmpty()) { WarLine += FString::Printf(TEXT("\nВраг сейчас: %s, идёт %s"), *DName, *SideRu); }
+	}
 	if (!WarLine.IsEmpty()) { Text += TEXT("\n") + WarLine; }
 	// Бои: исход считает сервер; клиент только показывает запись.
 	const TArray<TSharedPtr<FJsonValue>>* Battles = nullptr;
@@ -1422,6 +1512,17 @@ void AKPCastleActor::SelectAtScreen(const FVector2D& Screen)
 		{
 			return B.X >= 0 && CX >= B.X && CX < B.X + B.Size && CY >= B.Y && CY < B.Y + B.Size;
 		});
+		const TCHAR Ground = TerrainAt(CX, CY);
+		if (bInside && !bTaken && Ground != TEXT('.'))
+		{
+			SelCellX = SelCellY = -1;
+			SelectedId.Reset();
+			Notice = Ground == TEXT('f') ? TEXT("Здесь лес, строить нельзя") : TEXT("Здесь скалы, строить нельзя");
+			ShownSignature.Reset();
+			Rebuild();
+			RefreshPanel();
+			return;
+		}
 		if (bInside && !bTaken)
 		{
 			SelectCell(CX, CY);

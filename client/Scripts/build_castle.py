@@ -214,7 +214,7 @@ def import_model(name):
             unreal.log("KP_IMPORT " + asset.get_path_name())
 
 TREES = ("spruce1", "spruce2", "spruce3", "leafy1", "leafy2", "leafy3")
-for model in ("izba", "keep", "lumber", "quarry", "academy", "hospital", "tavern", "silvermine", "wall", "tower", "gate", "warehouse", "barracks", "bakery", "mill", "farm", "well", "cart", "woodshed", "trough") + TREES:
+for model in ("izba", "rock", "keep", "lumber", "quarry", "academy", "hospital", "tavern", "silvermine", "wall", "tower", "gate", "warehouse", "barracks", "bakery", "mill", "farm", "well", "cart", "woodshed", "trough") + TREES:
     import_model(model)
 
 # ---------- окрестности ----------

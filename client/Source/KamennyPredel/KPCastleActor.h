@@ -103,6 +103,10 @@ private:
 	int32 LandTo = 66;
 	FVector BuildingCenter(const FKPBuilding& B) const;
 	void BuildWallCells();
+	TArray<FString> Terrain;                              // строки своей земли: '.' земля, 'f' лес, 'r' скалы
+	FString TerrainShown;
+	void BuildTerrain();
+	TCHAR TerrainAt(int32 X, int32 Y) const;
 	FString TimeText(double Minutes) const;
 
 	// ----- камера -----

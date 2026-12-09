@@ -181,6 +181,25 @@ class Builder:
                 a = 2 * math.pi * s / seg
                 loop[self.uv].uv = (0.5 + 0.08 * math.cos(a), 0.5 + 0.08 * math.sin(a))
 
+    def blob(self, center, radius, mat, squash=(1, 1, 0.8), sub=2, rough=0.22, tile=1.5):
+        """Неровный ком: крона дерева, куст, валун."""
+        from mathutils import noise
+        center = Vector(center)
+        mi = self.mat_index(mat)
+        seed = Vector((self.rng.random() * 50, self.rng.random() * 50, self.rng.random() * 50))
+        made = bmesh.ops.create_icosphere(self.bm, subdivisions=sub, radius=1.0)
+        faces = set()
+        for v in made["verts"]:
+            n = v.co.normalized()
+            k = 1 + rough * noise.noise(n * 1.7 + seed) * 2
+            v.co = center + Vector((n.x * squash[0], n.y * squash[1], n.z * squash[2])) * (radius * k)
+            faces.update(v.link_faces)
+        for f in faces:
+            f.material_index = mi; f.smooth = True
+            for loop in f.loops:
+                d = (loop.vert.co - center)
+                loop[self.uv].uv = ((math.atan2(d.y, d.x) / math.pi) * radius / tile * 2, d.z / tile)
+
     def box(self, center, size, mat, axes=None, tile=1.0):
         """Доска или брус. axes — три направления (длина, ширина, толщина); волокна идут вдоль самой длинной стороны."""
         center = Vector(center)

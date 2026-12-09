@@ -125,7 +125,7 @@ def import_texture(source, kind):
         eal.save_loaded_asset(tex)
     return tex
 
-def ground_material(name, source, tiling, tint=(1, 1, 1)):
+def ground_material(name, source, tiling, tint=(1, 1, 1), macro=0.0):
     path = f"{MAT_DIR}/{name}"
     if eal.does_asset_exist(path):
         eal.delete_asset(path)
@@ -140,6 +140,22 @@ def ground_material(name, source, tiling, tint=(1, 1, 1)):
     mul = mel.create_material_expression(mat, unreal.MaterialExpressionMultiply, -300, -200)
     mel.connect_material_expressions(col, "RGB", mul, "A")
     mel.connect_material_expressions(tintc, "", mul, "B")
+    if macro:
+        # та же фактура, растянутая в крупные пятна: скрывает повторяющийся узор на большом лугу
+        uv2 = mel.create_material_expression(mat, unreal.MaterialExpressionTextureCoordinate, -900, -500)
+        uv2.set_editor_property("u_tiling", tiling * 0.071); uv2.set_editor_property("v_tiling", tiling * 0.083)
+        big = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -600, -500)
+        big.set_editor_property("texture", import_texture(source, "diff"))
+        mel.connect_material_expressions(uv2, "", big, "UVs")
+        gain = mel.create_material_expression(mat, unreal.MaterialExpressionConstant, -450, -420)
+        gain.set_editor_property("r", macro)
+        bigm = mel.create_material_expression(mat, unreal.MaterialExpressionMultiply, -300, -480)
+        mel.connect_material_expressions(big, "G", bigm, "A")
+        mel.connect_material_expressions(gain, "", bigm, "B")
+        mul2 = mel.create_material_expression(mat, unreal.MaterialExpressionMultiply, -150, -300)
+        mel.connect_material_expressions(mul, "", mul2, "A")
+        mel.connect_material_expressions(bigm, "", mul2, "B")
+        mul = mul2
     mel.connect_material_property(mul, "", unreal.MaterialProperty.MP_BASE_COLOR)
     nor = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -600, 200)
     nor.set_editor_property("texture", import_texture(source, "nor"))
@@ -153,10 +169,15 @@ def ground_material(name, source, tiling, tint=(1, 1, 1)):
     eal.save_loaded_asset(mat)
     return mat
 
-MATS["grass_photo"] = ground_material("M_Grass", "forrest_ground_01", 40.0, (0.75, 0.85, 0.6))
+MATS["grass_photo"] = ground_material("M_Grass", "forrest_ground_01", 40.0, (0.5, 0.64, 0.38), macro=4.0)
+MATS["road_photo"] = ground_material("M_Road", "brown_mud_02", 1.0, (0.9, 0.85, 0.8))
+MATS["rye_photo"] = ground_material("M_Rye", "thatch_roof_angled", 6.0, (0.95, 0.8, 0.42))
 MATS["yard_photo"] = ground_material("M_Yard", "brown_mud_02", 7.0, (0.9, 0.85, 0.8))
 
-shape("plane", (0, 0, 0), (12000, 12000, 1), "grass_photo", "Земля", "Луг")
+# луг из 25 кусков по 120 м: один огромный кусок движок рисует чёрным
+for gi in range(-2, 3):
+    for gj in range(-2, 3):
+        shape("plane", (gi * 12000, gj * 12000, 0), (12000, 12000, 1), "grass_photo", "Земля/Луг", f"Луг {gi} {gj}")
 yard = GRID_W * CELL + 280
 box(0, 0, 0, yard, yard, 6, "yard_photo", "Земля", "Двор")
 # тонкие борозды между клетками: по ним читается сетка, на которой стоят постройки
@@ -191,8 +212,72 @@ def import_model(name):
             eal.save_loaded_asset(asset)
             unreal.log("KP_IMPORT " + asset.get_path_name())
 
-for model in ("izba", "wall", "tower", "gate", "warehouse", "barracks", "bakery", "mill", "farm"):
+TREES = ("spruce1", "spruce2", "spruce3", "leafy1", "leafy2", "leafy3")
+for model in ("izba", "wall", "tower", "gate", "warehouse", "barracks", "bakery", "mill", "farm") + TREES:
     import_model(model)
+
+# ---------- окрестности ----------
+import random, math
+rnd = random.Random(11)
+VIEW = (2500.0, -1350.0)      # откуда смотрит игрок; между ним и замком деревья не сажаем
+
+def model_mesh(name):
+    return unreal.load_asset(f"/Game/Models/{name}/{name}/StaticMeshes/{name}")
+
+def near_view_line(x, y, margin):
+    t = max(0.0, min(1.0, (x * VIEW[0] + y * VIEW[1]) / (VIEW[0] ** 2 + VIEW[1] ** 2)))
+    return math.hypot(x - VIEW[0] * t, y - VIEW[1] * t) < margin
+
+# дорога от ворот в поле, слегка петляет
+ROAD = []
+for i in range(40):
+    x = 1500 + i * 280
+    y = 260 * math.sin(i * 0.33) * min(1.0, i / 6.0)
+    ROAD.append((x, y))
+    yaw = math.degrees(math.atan2(260 * 0.33 * math.cos(i * 0.33) * min(1.0, i / 6.0), 280))
+    shape("cube", (x, y, 2), (300, 330, 4), "road_photo", "Окрестности/Дорога", f"Дорога {i}", (0, 0, yaw))
+
+# поля ржи за стеной
+FIELDS = [(-300, 2700, 2200, 1300, 8), (-2900, 600, 1300, 2000, -12), (2300, 2300, 1400, 1100, 20)]
+for i, (fx, fy, fw, fh, yaw) in enumerate(FIELDS):
+    shape("cube", (fx, fy, 12), (fw, fh, 24), "rye_photo", "Окрестности/Поля", f"Рожь {i + 1}", (0, 0, yaw))
+
+def free_spot(x, y):
+    if abs(x) < 2000 and abs(y) < 2000:
+        return False
+    if near_view_line(x, y, 1700) or math.hypot(x - VIEW[0], y - VIEW[1]) < 2200:
+        return False
+    if any(math.hypot(x - rx, y - ry) < 420 for rx, ry in ROAD):
+        return False
+    return not any(abs(x - fx) < fw / 2 + 350 and abs(y - fy) < fh / 2 + 350 for fx, fy, fw, fh, _ in FIELDS)
+
+def plant(x, y, kinds, k=1.0):
+    a = actors.spawn_actor_from_object(model_mesh(rnd.choice(kinds)), unreal.Vector(x, y, 0), unreal.Rotator(0, 0, rnd.uniform(0, 360)))
+    s = k * rnd.uniform(0.65, 1.1)
+    a.set_actor_scale3d(unreal.Vector(s, s, s * rnd.uniform(0.9, 1.15)))
+    a.set_folder_path("Окрестности/Деревья")
+
+planted = 0
+# лес стеной позади замка и по бокам: чем дальше, тем гуще и больше елей
+for _ in range(6000):
+    if planted >= 420:
+        break
+    r = rnd.uniform(3000, 9500); a = rnd.uniform(0, 2 * math.pi)
+    x, y = r * math.cos(a), r * math.sin(a)
+    dense = min(1.0, (r - 3000) / 2500)
+    if x > 1200 and r < 6000:
+        dense *= 0.25                       # со стороны ворот открытое поле
+    if rnd.random() > 0.15 + 0.85 * dense or not free_spot(x, y):
+        continue
+    plant(x, y, TREES[:3] if rnd.random() < 0.35 + 0.5 * dense else TREES[3:], 1.0 + 0.4 * dense)
+    planted += 1
+# несколько рощиц у самой стены
+for gx, gy in ((-2300, -2100), (-2500, 2400), (900, -2700), (1900, 3300)):
+    for _ in range(7):
+        x, y = gx + rnd.uniform(-350, 350), gy + rnd.uniform(-350, 350)
+        if free_spot(x, y):
+            plant(x, y, TREES[3:], 0.9); planted += 1
+unreal.log(f"KP_TREES {planted}")
 
 # ---------- замок ----------
 # Постройки, стену и ворота рисует код игры (Source/KamennyPredel/KPCastleActor.cpp):
@@ -217,7 +302,9 @@ slc.set_editor_property("real_time_capture", True)
 slc.set_editor_property("mobility", unreal.ComponentMobility.MOVABLE)
 fog = actors.spawn_actor_from_class(unreal.ExponentialHeightFog, unreal.Vector(0, 0, 0))
 fog.set_folder_path("Свет"); fog.set_actor_label("Дымка")
-fog.get_component_by_class(unreal.ExponentialHeightFogComponent).set_editor_property("fog_density", 0.002)
+fog.get_component_by_class(unreal.ExponentialHeightFogComponent).set_editor_property("fog_density", 0.006)
+clouds = actors.spawn_actor_from_class(unreal.VolumetricCloud, unreal.Vector(0, 0, 0))
+clouds.set_folder_path("Свет"); clouds.set_actor_label("Облака")
 
 # Постоянная яркость кадра: иначе движок сам высветляет тёмное дерево до белёсого.
 ppv = actors.spawn_actor_from_class(unreal.PostProcessVolume, unreal.Vector(0, 0, 0))

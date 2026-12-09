@@ -5,8 +5,8 @@
 import {
   TICK_SECONDS, TICKS_PER_HOUR, MILLI, RESOURCES, RESOURCE_NAMES, UNCAPPED, BUILDINGS, FIELD,
   TAX_PER_RESIDENT_HOUR, BREAD_PER_RESIDENT_HOUR, RESIDENTS_PER_KEEP_LEVEL, RESIDENTS_PER_HOUSE,
-  HOUSES_PER_KEEP_LEVEL, KEEP_MAX_LEVEL, KEEP_NEEDS, STORAGE, BUILDERS, UNITS, TRAIN_QUEUE_PER_BARRACKS,
-  HOSPITAL, ACADEMY, SIEGE, START, MARCH, PVP, CLAN, LOG_KEEP, BATTLES_KEEP, VALUE, LOOT, DEFENSE, DOCTRINE, REBUILD_HOLD_HOURS, REBUILD_HOLD_TYPES,
+  HOUSES_PER_KEEP_LEVEL, KEEP_MAX_LEVEL, KEEP_NEEDS, BUILDING_LEVEL_BONUS, STORAGE, BUILDERS, UNITS, TRAIN_QUEUE_PER_BARRACKS,
+  HOSPITAL, ACADEMY, SIEGE, START, MARCH, PVP, CLAN, PATH, pathEffect, LOG_KEEP, BATTLES_KEEP, VALUE, LOOT, DEFENSE, DOCTRINE, REBUILD_HOLD_HOURS, REBUILD_HOLD_TYPES,
   buildingCost, buildingMinutes, storageMeasure, levelFactor, unitValue, keepHours, defenseBudget, defensePoints10,
 } from './config.js';
 import { terrainOf, landAndHaul, landRows, GRASS, FOREST } from './terrain.js';
@@ -54,6 +54,7 @@ export function newCastle(id, name) {
     away: Object.fromEntries(UNIT_TYPES.map((t) => [t, 0])), // войско в походах
     shieldUntil: PVP.newcomerShieldHours * TICKS_PER_HOUR, // новичок под щитом сутки
     hits: [], shieldFrom: {}, shameUntil: 0, attacksN: 0,
+    paths: { main: null, side: null, changedTick: null },
   };
   for (const r of RESOURCES) state.storage[r] = (START.storage[r] || 0) * MILLI;
   const c = FIELD.size / 2 - 2;
@@ -133,6 +134,59 @@ export function protectedAmount(state) {
   return Math.floor(storageMeasure(keepLevel(state)) * STORAGE.protectedPerWarehouse * sumFactor(built(state, 'warehouse'))) * MILLI;
 }
 
+/** Укрыто от грабежа: товаров вдвое больше, чем сырья [дизайн]. */
+export function protectedOf(state, r) {
+  return protectedAmount(state) * (r === 'tools' || r === 'weapons' ? PATH.goodsShelter : 1);
+}
+
+// ---------- Пути ----------
+
+/** Действующий эффект Пути (0, если Путь не выбран или сердце квартала не стоит). */
+export function pathPower(state, path) {
+  const slot = state.paths.main === path ? 'main' : state.paths.side === path ? 'side' : null;
+  if (!slot || !built(state, PATH.list[path].heart).length) return 0;
+  return pathEffect(path, slot);
+}
+
+/** Награда за осады и набеги с прибавкой Ратного дела. */
+export function rewardFactor(state) {
+  const e = pathPower(state, 'war');
+  return 1 + (e ? (PATH.list.war.rewardMain * e) / pathEffect('war', 'main') : 0);
+}
+
+/** Цена стройки или улучшения для этого замка: прибавка Ремесла и рост цены замка с Путями. */
+export function costFor(state, type, toLevel) {
+  const cost = buildingCost(type, toLevel);
+  let k = 1 - pathPower(state, 'craft');
+  if (type === 'keep') for (const [from, boost] of Object.entries(PATH.keepBoost)) if (toLevel - 1 >= Number(from)) k = (1 - pathPower(state, 'craft')) * boost;
+  if (k === 1) return cost;
+  for (const r of Object.keys(cost)) cost[r] = Math.max(1, Math.round(cost[r] * k));
+  return cost;
+}
+
+/** Та же цена, но часть дерева и камня заменена инструментами со склада (до 20% по ценности). */
+function withTools(state, cost) {
+  const have = Math.floor(state.storage.tools / MILLI);
+  const raw = (cost.wood || 0) * VALUE.wood + (cost.stone || 0) * VALUE.stone;
+  const n = Math.min(have, Math.floor((raw * PATH.toolsShare) / VALUE.tools));
+  if (n <= 0 || raw <= 0) return cost;
+  const k = 1 - (n * VALUE.tools) / raw;
+  const out = { ...cost, tools: n };
+  for (const r of ['wood', 'stone']) if (out[r]) out[r] = Math.max(0, Math.round(out[r] * k));
+  return out;
+}
+
+/** Цена найма: оружие со склада заменяет золото по ценности [дизайн]. */
+function trainCost(state, unit, count) {
+  const total = {};
+  for (const [r, n] of Object.entries(UNITS[unit].cost)) total[r] = n * count;
+  const n = Math.min(Math.floor(state.storage.weapons / MILLI), Math.floor((total.gold || 0) / VALUE.weapons));
+  if (n > 0) { total.gold -= Math.round(n * VALUE.weapons); total.weapons = n; }
+  return total;
+}
+
+const armyBreadPerHour = (state) => UNIT_TYPES.reduce((s, t) => s + UNITS[t].breadPerHour * (state.army[t] + state.away[t]), 0) * (1 - pathPower(state, 'war'));
+
 export function soldiers(state) {
   return Object.values(state.army).reduce((a, b) => a + b, 0);
 }
@@ -185,7 +239,7 @@ export function assignWorkers(state) {
 }
 
 function breadNeedPerHour(state) {
-  const army = UNIT_TYPES.reduce((s, t) => s + UNITS[t].breadPerHour * (state.army[t] + state.away[t]), 0);
+  const army = armyBreadPerHour(state);
   return residents(state) * BREAD_PER_RESIDENT_HOUR + army;
 }
 
@@ -199,7 +253,14 @@ export function learnPct(state, b) {
 /** Выработка здания в тысячных долях в час при данном числе работников. */
 function outputMilliPerHour(b, workers, pct = 100) {
   const def = BUILDINGS[b.type];
-  return Math.round((def.perWorkerHour * workers * levelFactor(b.level) * MILLI * pct) / 100);
+  return Math.round((def.perWorkerHour * workers * levelFactor(b.level + (b.equipOn ? 1 : 0)) * MILLI * pct) / 100);
+}
+
+/** Сколько инструментов в час съедает оснастка: половина ценности её прибавки. */
+function equipToolsMilliPerHour(b, workers) {
+  const def = BUILDINGS[b.type];
+  const gain = def.perWorkerHour * workers * BUILDING_LEVEL_BONUS * (VALUE[def.produces] || 0);
+  return Math.round(((gain * PATH.equipCostShare) / VALUE.tools) * MILLI);
 }
 
 /** Оборонные очки: занято и бюджет, в десятых долях. */
@@ -232,7 +293,7 @@ function pay(state, cost, sign = 1) {
 
 // Равномерное начисление: из часовой нормы на каждом шаге выходит целая доля, остаток копится.
 function drip(holder, key, perHourMilli) {
-  holder[key] += perHourMilli;
+  holder[key] = (holder[key] || 0) + perHourMilli;
   const out = Math.floor(holder[key] / TICKS_PER_HOUR);
   holder[key] -= out * TICKS_PER_HOUR;
   return out;
@@ -298,7 +359,14 @@ function stepEconomy(state) {
   for (const b of state.buildings) {
     const def = BUILDINGS[b.type];
     if (!def.produces || b.level === 0) continue;
-    const made = drip(b, 'acc', outputMilliPerHour(b, jobs.get(b.id) || 0, (effPct(state, b) * learnPct(state, b)) / 100));
+    const workers = jobs.get(b.id) || 0;
+    // Оснастка: здание, получающее инструменты потоком, работает как на уровень выше [дизайн].
+    b.equipOn = false;
+    if (b.equipped && workers > 0) {
+      const need = drip(b, 'toolAcc', equipToolsMilliPerHour(b, workers));
+      if (state.storage.tools >= need) { state.storage.tools -= need; b.equipOn = true; }
+    }
+    const made = drip(b, 'acc', outputMilliPerHour(b, workers, (effPct(state, b) * learnPct(state, b)) / 100));
     if (made === 0) continue;
     if (def.feeds) {
       // Хлебная цепочка работает сама: зерно, мука и хлеб идут прямо на склад, собирать их не надо.
@@ -311,14 +379,16 @@ function stepEconomy(state) {
     const room = bufferCap(b) - b.buffer;
     let amount = Math.min(made, Math.max(0, room));
     if (def.from) amount = Math.min(amount, state.storage[def.from]);
+    for (const [r, q] of Object.entries(def.also || {})) amount = Math.min(amount, Math.floor(state.storage[r] / q));
     if (amount <= 0) continue;
     if (def.from) state.storage[def.from] -= amount;
+    for (const [r, q] of Object.entries(def.also || {})) state.storage[r] -= Math.round(amount * q);
     b.buffer += amount;
   }
 
   // Еда: сначала жители, потом войско [пример].
   const resNeed = drip(state.acc, 'eatRes', Math.round(residents(state) * BREAD_PER_RESIDENT_HOUR * MILLI));
-  const armyRate = UNIT_TYPES.reduce((s, t) => s + UNITS[t].breadPerHour * (state.army[t] + state.away[t]), 0); // войско в походе ест дома
+  const armyRate = armyBreadPerHour(state); // войско в походе ест дома; Ратное дело снижает содержание
   const armyNeed = drip(state.acc, 'eatArmy', Math.round(armyRate * MILLI));
   const resGot = Math.min(resNeed, state.storage.bread);
   state.storage.bread -= resGot;
@@ -486,7 +556,7 @@ function runSiege(state, events) {
     const prot = protectedAmount(state);
     for (const r of RESOURCES) {
       if (UNCAPPED.has(r)) continue;
-      const lost = Math.floor(Math.max(0, state.storage[r] - prot) * SIEGE.sackLoss * reach);
+      const lost = Math.floor(Math.max(0, state.storage[r] - prot * (r === 'tools' || r === 'weapons' ? PATH.goodsShelter : 1)) * SIEGE.sackLoss * reach);
       state.storage[r] -= lost;
       if (lost >= MILLI) loot[r] = units(lost);
     }
@@ -512,7 +582,7 @@ function runSiege(state, events) {
   } else {
     // Награда — 15% ценности разбитого войска [пример].
     for (const [t, k] of Object.entries(record.killed)) reward += k * unitValue(t);
-    reward = Math.floor(reward * SIEGE.rewardShare);
+    reward = Math.floor(reward * SIEGE.rewardShare * rewardFactor(state));
     addToStorage(state, 'gold', reward * MILLI);
     // Угрозу растит войско: враг не проломил стену, а гарнизон вместе с 30% оборонной мощи
     // построек не слабее 65% силы врага.
@@ -638,6 +708,8 @@ export function placeBlock(state, type, x, y) {
   const def = BUILDINGS[type];
   if (!def || def.unique) return 'Такое здание поставить нельзя';
   if ((def.needsKeep || 1) > keepLevel(state)) return `${def.name} открывается на ${def.needsKeep}-м уровне замка`;
+  if (def.needsPath && state.paths.main !== def.needsPath && state.paths.side !== def.needsPath) return `${def.name}: нужен Путь «${PATH.list[def.needsPath].name}»`;
+  if (def.single && state.buildings.some((b) => b.type === type)) return `${def.name} в замке один`;
   if (type === 'house' && state.buildings.filter((b) => b.type === 'house').length >= HOUSES_PER_KEEP_LEVEL * keepLevel(state)) {
     return `Домов не больше ${HOUSES_PER_KEEP_LEVEL} на уровень замка`;
   }
@@ -693,7 +765,7 @@ const ORDERS = {
     const block = placeBlock(state, type, order.x, order.y);
     if (block) return block;
     const def = BUILDINGS[type];
-    const cost = buildingCost(type, 1);
+    const cost = withTools(state, costFor(state, type, 1));
     if (!canPay(state, cost)) return 'Не хватает ресурсов';
     // Стена и ворота ставятся сразу и строителя не занимают [пример].
     if (def.minutes === 0) {
@@ -754,8 +826,7 @@ const ORDERS = {
     const room = TRAIN_QUEUE_PER_BARRACKS * barracks.length - state.training.length;
     if (room <= 0) return 'Очередь найма полна';
     const count = Math.max(1, Math.min(order.count | 0 || 1, room));
-    const total = {};
-    for (const [r, n] of Object.entries(def.cost)) total[r] = n * count;
+    const total = trainCost(state, unit, count);
     if (!canPay(state, total)) return 'Не хватает ресурсов';
     pay(state, total);
     for (let i = 0; i < count; i++) state.training.push({ unit, endTick: null });
@@ -815,6 +886,45 @@ const ORDERS = {
   },
 
   // Пробная осада: для проверки враг приходит через полчаса игрового времени.
+  // Выбрать Путь: главный с 3-го уровня замка, побочный с 5-го; смена не чаще раза в 7 суток.
+  path_choose(state, order, events) {
+    const path = order.path, slot = order.slot === 'side' ? 'side' : 'main';
+    if (!PATH.list[path]) return 'Такого Пути нет';
+    const need = slot === 'main' ? PATH.mainKeep : PATH.sideKeep;
+    if (keepLevel(state) < need) return `${slot === 'main' ? 'Главный' : 'Побочный'} Путь выбирается на ${need}-м уровне замка`;
+    const other = slot === 'main' ? 'side' : 'main';
+    if (state.paths[slot] === path) return 'Этот Путь уже выбран';
+    if (state.paths[other] === path) return 'Этот Путь уже выбран вторым';
+    const old = state.paths[slot];
+    if (old) {
+      const since = state.paths.changedTick;
+      if (since != null && state.tick - since < PATH.changeDays * 24 * TICKS_PER_HOUR) return `Путь меняется не чаще раза в ${PATH.changeDays} суток`;
+      // Квартал перестраивается за половину его цены: сердце и мастерская меняют вид.
+      const swap = { [PATH.list[old].heart]: PATH.list[path].heart, [PATH.list[old].workshop]: PATH.list[path].workshop };
+      const mine = state.buildings.filter((b) => swap[b.type]);
+      const cost = {};
+      for (const b of mine) for (const [r, n] of Object.entries(buildingCost(b.type, 1))) cost[r] = (cost[r] || 0) + Math.round(n * PATH.changeCostShare);
+      if (!canPay(state, cost)) return `Перестройка квартала стоит ${Object.entries(cost).map(([r, n]) => `${RESOURCE_NAMES[r].toLowerCase()} ${n}`).join(', ')}`;
+      pay(state, cost);
+      for (const b of mine) { b.type = swap[b.type]; b.buffer = 0; }
+      state.paths.changedTick = state.tick;
+    } else if (state.paths.changedTick == null && slot === 'main') {
+      state.paths.changedTick = null; // первый выбор сменой не считается
+    }
+    state.paths[slot] = path;
+    log(state, events, 'path', `${slot === 'main' ? 'Главный' : 'Побочный'} Путь: ${PATH.list[path].name}`);
+    return null;
+  },
+
+  // Оснастка: здание получает инструменты потоком и работает как на уровень выше.
+  equip(state, order) {
+    const b = state.buildings.find((x) => x.id === order.buildingId);
+    if (!b || !BUILDINGS[b.type].produces) return 'Оснастить можно только добывающее здание или мастерскую';
+    if (BUILDINGS[b.type].produces === 'tools') return 'Мастерская инструментов сама себя не оснащает';
+    b.equipped = !!order.on;
+    return null;
+  },
+
   // «Типовая застройка»: сервер сам ставит то, что поставил бы эталонный игрок, на что хватает ресурсов.
   typical(state, _order, events) {
     const done = typicalBuild(state);
@@ -835,7 +945,7 @@ const ORDERS = {
 
 function enqueue(state, b, toLevel, events) {
   if (state.queue.length >= queueLimit(state)) return 'Очередь стройки полна';
-  const cost = buildingCost(b.type, toLevel);
+  const cost = withTools(state, costFor(state, b.type, toLevel));
   if (!canPay(state, cost)) {
     if (b.level === 0) state.buildings.splice(state.buildings.indexOf(b), 1);
     return 'Не хватает ресурсов';
@@ -924,7 +1034,7 @@ export function sufferAttack(state, { attackers, seed, side, by, carryValue }) {
   let value = 0;
   for (const r of RESOURCES) {
     if (UNCAPPED.has(r)) continue;
-    const lost = Math.floor(Math.max(0, state.storage[r] - prot) * PVP.lossRate * reach);
+    const lost = Math.floor(Math.max(0, state.storage[r] - prot * (r === 'tools' || r === 'weapons' ? PATH.goodsShelter : 1)) * PVP.lossRate * reach);
     if (lost <= 0) continue;
     want[r] = lost;
     value += (lost / MILLI) * VALUE[r];
@@ -1024,9 +1134,10 @@ function hourly(state) {
     const out = outputMilliPerHour(b, jobs.get(b.id) || 0, (effPct(state, b) * learnPct(state, b)) / 100) / MILLI;
     net[def.produces] += out;
     if (def.from) net[def.from] -= out;
+    for (const [r, q] of Object.entries(def.also || {})) net[r] -= out * q;
   }
   net.bread -= residents(state) * BREAD_PER_RESIDENT_HOUR;
-  for (const [t, n] of Object.entries(state.army)) net.bread -= UNITS[t].breadPerHour * n;
+  net.bread -= armyBreadPerHour(state);
   for (const r of RESOURCES) net[r] = Math.round(net[r] * 10) / 10;
   return net;
 }
@@ -1060,6 +1171,8 @@ export function castleView(state, secondsPerTick = TICK_SECONDS) {
       y: b.y,
       size: def.size,
       building: b.level === 0,
+      equipped: !!b.equipped,
+      equipOn: !!b.equipOn,
       workers: def.workers ? { busy: jobs.get(b.id) || 0, places: def.workers } : null,
       ready: def.produces
         ? { res: def.produces, amount: units(b.buffer), cap: units(bufferCap(b)), perHour: outputMilliPerHour(b, jobs.get(b.id) || 0, (effPct(state, b) * learnPct(state, b)) / 100) / MILLI }
@@ -1078,7 +1191,7 @@ export function castleView(state, secondsPerTick = TICK_SECONDS) {
       defense: defensePoints10(b.type, Math.max(1, b.level)) / 10,
       nextUpgrade: def.upgradable === false || toLevel > KEEP_MAX_LEVEL ? null : {
         toLevel,
-        cost: buildingCost(b.type, toLevel),
+        cost: costFor(state, b.type, toLevel),
         minutes: realMinutes(buildingMinutes(b.type, toLevel)),
         blockedBy: block,
       },
@@ -1089,10 +1202,12 @@ export function castleView(state, secondsPerTick = TICK_SECONDS) {
     .filter(([, d]) => !d.unique)
     .map(([type, d]) => {
       let blockedBy = (d.needsKeep || 1) > keep.level ? `открывается на ${d.needsKeep}-м уровне замка` : null;
+      if (!blockedBy && d.needsPath && state.paths.main !== d.needsPath && state.paths.side !== d.needsPath) blockedBy = `нужен Путь «${PATH.list[d.needsPath].name}»`;
+      if (!blockedBy && d.single && state.buildings.some((b) => b.type === type)) blockedBy = 'уже построено';
       if (!blockedBy && type === 'house' && state.buildings.filter((b) => b.type === 'house').length >= HOUSES_PER_KEEP_LEVEL * keep.level) {
         blockedBy = `домов не больше ${HOUSES_PER_KEEP_LEVEL} на уровень замка`;
       }
-      return { type, name: d.name, size: d.size, cost: buildingCost(type, 1), minutes: realMinutes(d.minutes), defense: defensePoints10(type) / 10, blockedBy };
+      return { type, name: d.name, size: d.size, cost: costFor(state, type, 1), minutes: realMinutes(d.minutes), defense: defensePoints10(type) / 10, blockedBy };
     });
 
   return {
@@ -1106,6 +1221,17 @@ export function castleView(state, secondsPerTick = TICK_SECONDS) {
     defense: { used: defenseUsed10(state) / 10, budget: defenseBudget(keep.level) },
     academy: { outputPct: learnPct(state, null) - 100 },
     shield: { secondsLeft: Math.max(0, secs(state.shieldUntil)) },
+    paths: {
+      main: state.paths.main, side: state.paths.side,
+      canMain: keep.level >= PATH.mainKeep, canSide: keep.level >= PATH.sideKeep,
+      changeSecondsLeft: state.paths.changedTick == null ? 0 : Math.max(0, secs(state.paths.changedTick + PATH.changeDays * 24 * TICKS_PER_HOUR)),
+      list: Object.entries(PATH.list).map(([key, d]) => ({
+        key, name: d.name, text: d.text, heart: d.heart, heartName: BUILDINGS[d.heart].name, workshop: d.workshop, good: d.good,
+        slot: state.paths.main === key ? 'main' : state.paths.side === key ? 'side' : null,
+        heartBuilt: built(state, d.heart).length > 0,
+        effectPct: { main: Math.round(pathEffect(key, 'main') * 100), side: Math.round(pathEffect(key, 'side') * 100), now: Math.round(pathPower(state, key) * 100) },
+      })),
+    },
     shamed: state.shameUntil > state.tick,
     doctrine: {
       now: { key: doctrineNow.key, name: doctrineNow.name, side: doctrineNow.side, secondsLeft: secs(doctrineEnds) },

@@ -48,7 +48,7 @@ function occupancy(buildings) {
   return occ;
 }
 
-const NEED = { farm: GRASS, lumber: FOREST, quarry: ROCK };
+const NEED = { farm: GRASS, lumber: FOREST, quarry: ROCK, mine: ROCK };
 
 /**
  * Множители угодий и подвоза для каждого здания, в процентах.

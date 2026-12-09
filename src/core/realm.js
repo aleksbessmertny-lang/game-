@@ -10,7 +10,7 @@ import { makeRng, hashString } from './rng.js';
 import { simulateBattle, SIDES } from './battle.js';
 import {
   sendArmy, returnArmy, sufferAttack, keepBattle, helpQueue, payGold, note, might, marchesMax, hasShield,
-  keepLevel, armyPower, protectedAmount, defenseUsed10,
+  keepLevel, armyPower, protectedAmount, defenseUsed10, rewardFactor,
 } from './castle.js';
 
 export const REALM_VERSION = 1;
@@ -186,7 +186,7 @@ function arrive(realm, ctx, m) {
     if (won) {
       const value = site.kind === 'camp' ? CAMP.lootValue * site.level : FORT.lootValue * site.level;
       const carry = powerOf(m.survivors) * MARCH.carryPerPower * MARCH.plunderFactor;
-      m.loot = lootOf(Math.min(value, carry));
+      m.loot = lootOf(Math.min(value, carry) * rewardFactor(home)); // Ратное дело: больше добыча набегов
       battle.loot = m.loot;
       delete realm.sites[site.id]; // разбитый лагерь сам не возвращается [пример]
       if (site.kind === 'fort') realm.fortsBack.push({ tick: realm.tick + hours(FORT.respawnHours), level: site.level });

@@ -4,7 +4,7 @@
 // Его же раскладкой пользуется кнопка «типовая застройка».
 import {
   BUILDINGS, FIELD, HOUSES_PER_KEEP_LEVEL, BREAD_PER_RESIDENT_HOUR, REFERENCE_SHARE, KEEP_NEEDS, KEEP_MAX_LEVEL,
-  UNITS, LAND, VALUE, BUILDING_LEVEL_BONUS, buildingCost, keepUpgradeCost, MARCH,
+  UNITS, LAND, VALUE, BUILDING_LEVEL_BONUS, buildingCost, keepUpgradeCost, MARCH, PATH,
 } from './config.js';
 import { applyOrder, placeBlock, keepLevel, residents, armyPower, assignWorkers } from './castle.js';
 import { terrainOf, GRASS, FOREST, ROCK } from './terrain.js';
@@ -17,6 +17,7 @@ const NEED = { farm: GRASS, lumber: FOREST, quarry: ROCK };
 export const BOT = {
   armyPowerPerResident: 5, // эталонное войско: около 780 мощи при 156 жителях
   warehouses: 2,
+  mainPath: 'craft', // главный Путь эталонного игрока
   raidMargin: 2,   // в набег идёт отряд вдвое сильнее стражи
   homeShare: 0.5,  // и только если дома остаётся половина эталонного войска
   paybackHours: 40, // улучшение добычи берём, если оно окупается за столько часов
@@ -49,7 +50,7 @@ export function wanted(state) {
 // Типовая раскладка: вокруг замка кольцо стен с четырьмя воротами, внутри — склады, казармы,
 // академия, лазарет и башни; хозяйство и дома — снаружи, у своих угодий.
 const RING = 5; // от стены замка до кольца стен, клеток
-const INNER = ['warehouse', 'barracks', 'academy', 'hospital', 'tower'];
+const INNER = ['warehouse', 'barracks', 'academy', 'hospital', 'tower', 'guildyard', 'tiltyard'];
 
 function ringOf(state) {
   const k = state.buildings.find((b) => b.type === 'keep');
@@ -165,6 +166,19 @@ export function botVisit(state, style = 'active') {
   const keepQueued = state.queue.some((q) => q.buildingId === keep.id);
 
   typicalBuild(state);
+
+  // Пути: главный на 3-м уровне замка, побочный на 5-м; сердце квартала ставится сразу.
+  if (L >= PATH.mainKeep && !state.paths.main) applyOrder(state, { type: 'path_choose', path: style === 'rush' ? 'craft' : BOT.mainPath, slot: 'main' });
+  if (L >= PATH.sideKeep && state.paths.main && !state.paths.side) {
+    applyOrder(state, { type: 'path_choose', path: state.paths.main === 'craft' ? 'war' : 'craft', slot: 'side' });
+  }
+  for (const slot of ['main', 'side']) {
+    const heart = state.paths[slot] && PATH.list[state.paths[slot]].heart;
+    if (heart && !count(state, heart) && has(state, buildingCost(heart, 1))) {
+      const spot = typicalSpot(state, heart);
+      if (spot) applyOrder(state, { type: 'build', buildingType: heart, x: spot[0], y: spot[1] });
+    }
+  }
 
   // Опорные здания: по одному каждого вида должно дорасти до уровня замка, иначе замок не улучшить.
   for (const type of Object.keys(KEEP_NEEDS)) {

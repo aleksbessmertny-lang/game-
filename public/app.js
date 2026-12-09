@@ -113,6 +113,7 @@ function render() {
     <div class="plan" id="plan"><canvas id="terrain"></canvas>${plan}</div>
     <p class="small muted">Тёмно-зелёное — лес, серое — скалы. Очки обороны: ${fmt(c.defense.used)} из ${c.defense.budget}.</p>
     <div class="row"><button id="typical">Типовая застройка</button><button id="polygon">Пробный штурм на полигоне</button></div>
+    <p><button class="primary big" id="realm">🗺️ Карта государства: походы и клан</button></p>
     <p class="small muted">«Типовая застройка» сама ставит то, что нужно замку сейчас и на что хватает ресурсов: хозяйство, дома, склады и кольцо стен.${c.academy?.outputPct ? ` Академия прибавляет к добыче дерева и камня ${c.academy.outputPct}%.` : ''}</p>
 
     <h2>Стройка ${c.queue.length}/${c.queueMax} · строителей ${c.builders}</h2>
@@ -125,7 +126,7 @@ function render() {
 
     <h2>Осады</h2>
     <div class="card list">${c.battles.length ? c.battles.map((b) => `
-      <div data-battle="${b.id}" style="cursor:pointer"><div class="row spread"><b>Осада ${b.n}</b><span class="small muted">${ago(b.secondsAgo)}</span></div>
+      <div data-battle="${b.id}" style="cursor:pointer"><div class="row spread"><b>${battleTitle(b)}</b><span class="small muted">${ago(b.secondsAgo)}</span></div>
       <div class="small">${esc(b.resultName)} · пришло ${b.attackers}, защищали ${b.defenders}, уцелело ${b.survivors.defenders}${b.reward ? ` · награда ${b.reward} золота` : ''}</div></div>`).join('')
       : '<span class="muted small">Осад ещё не было.</span>'}</div>
 
@@ -139,6 +140,7 @@ function render() {
   drawTerrain(c);
   document.getElementById('polygon').onclick = showPolygon;
   document.getElementById('typical').onclick = () => order({ type: 'typical' });
+  document.getElementById('realm').onclick = () => showRealm();
   const $plan = document.getElementById('plan');
   $plan.onclick = (ev) => {
     const el = ev.target.closest('[data-b]');
@@ -294,6 +296,124 @@ async function showPolygon() {
 function closeSheet() {
   openBuilding = null;
   $sheet.classList.add('hidden');
+}
+
+const SITE_NAMES = { camp: 'Лагерь', deposit: 'Месторождение', fort: 'Крепость разбойников', castle: 'Замок' };
+const battleTitle = (b) => b.kind === 'attack' ? `Нападение: ${esc(b.by?.name || '')}`
+  : b.kind === 'raid' ? `Поход: ${b.target?.kind === 'castle' ? esc(b.target.name) : `${SITE_NAMES[b.target?.kind] || 'цель'} ${b.target?.level || ''}`}`
+  : `Осада ${b.n}`;
+
+// ---------- карта государства ----------
+let realm = null;
+let pickedSite = null;
+let realmTimer = null;
+const SITE_COLORS = { camp: '#e05a45', deposit: '#7bc47f', fort: '#8a1f1f', castle: '#6fb0e8' };
+
+async function showRealm(keepPick = false) {
+  openBuilding = null;
+  try { realm = await api.realm(); } catch (e) { return toast(e.message, true); }
+  if (!keepPick || !realm.sites.some((s) => s.id === pickedSite)) pickedSite = null;
+  const site = realm.sites.find((s) => s.id === pickedSite);
+  const home = castle.army.byType;
+  const clan = realm.clan;
+  const resName = (r) => (castle.resourceNames[r] || r).toLowerCase();
+  const siteCard = () => {
+    if (!site) return '<p class="small muted">Нажмите на точку на карте: красные — лагеря, зелёные — месторождения, тёмно-красные — крепости разбойников, синие — чужие замки, золотая — ваш замок.</p>';
+    const head = `<b>${site.kind === 'castle' ? esc(site.name) : SITE_NAMES[site.kind]}</b>, уровень ${site.level}${site.mine ? ' (ваш)' : ''}`;
+    let info = '';
+    if (site.kind === 'camp' || site.kind === 'fort') info = `Стража: ${armyText(site.guard)} (мощь ${site.power}). Добыча на ${fmt(site.lootValue)} золота.`;
+    if (site.kind === 'deposit') info = `Здесь ${resName(site.res)}. Отряд унесёт на ${fmt(castle.army.power)} золота, копает полчаса.`;
+    if (site.kind === 'castle') info = `${site.clan ? `Клан «${esc(site.clan.name)}». ` : ''}${site.shield ? 'Под щитом. ' : ''}${site.shamed ? 'Метка позора. ' : ''}`;
+    const go = site.mine ? '' : `
+      <div class="small muted">Дома: ${armyText(home)} (мощь ${castle.army.power}). Идти ${left(site.travelSeconds)} в одну сторону.</div>
+      <div class="row">${Object.keys(UNIT_NAMES).filter((t) => home[t] > 0).map((t) => `<label class="small">${UNIT_NAMES[t]} <input type="number" data-go="${t}" min="0" max="${home[t]}" value="${home[t]}" style="width:4.5em"></label>`).join('')}</div>
+      <div class="row">
+        ${site.kind === 'fort' ? `<button class="primary" id="r-rally" ${clan ? '' : 'disabled'}>Объявить сбор клана на 10 минут</button>` : `<button class="primary" id="r-march" ${castle.army.soldiers ? '' : 'disabled'}>${site.kind === 'castle' ? 'Напасть' : site.kind === 'deposit' ? 'Отправить за добычей' : 'В набег'}</button>`}
+        <button id="r-scout">Разведка (${10 * site.level} золота)</button>
+      </div>${site.kind === 'fort' && !clan ? '<div class="small muted">Крепость берётся только сбором клана.</div>' : ''}`;
+    return `<div class="card">${head}<div class="small">${info}</div>${go}</div>`;
+  };
+  $sheet.innerHTML = `<div class="inner">
+    <div class="row spread"><h1>Карта государства</h1><button class="link" id="close">закрыть</button></div>
+    <canvas id="realm-map" class="replay" style="cursor:pointer"></canvas>
+    ${siteCard()}
+    ${realm.incoming.length ? `<div class="card raid alarm">${realm.incoming.map((m) => `<b>⚔️ На вас идёт ${esc(m.from)}: ${left(m.secondsLeft)}</b>`).join('<br>')}</div>` : ''}
+    <h2>Походы ${realm.marches.filter((m) => m.kind === 'march').length}/${castle.army.marchesMax}</h2>
+    <div class="card list small">${realm.marches.length ? realm.marches.map((m) => `<div class="row spread"><span>${m.kind === 'scout' ? 'Разведчик' : armyText(m.army)} · ${m.phase === 'out' ? 'идёт к цели' : m.phase === 'work' ? 'добывает' : 'возвращается'}${m.rally ? ' · сбор клана' : ''}</span><span>${left(m.secondsLeft)}</span>${m.mine && m.phase === 'out' && m.kind === 'march' && !m.rally ? `<button class="link" data-recall="${m.id}">отозвать</button>` : ''}</div>`).join('') : '<span class="muted">Все дома.</span>'}</div>
+    <h2>Донесения</h2>
+    <div class="card list small">${realm.reports.length ? realm.reports.slice(0, 6).map((r) => `<div><span class="muted">${ago(r.secondsAgo)}</span> · ${esc(r.text)}</div>`).join('') : '<span class="muted">Пока нет.</span>'}</div>
+    <h2>Клан</h2>
+    <div class="card small">${clan ? `
+      <div class="row spread"><b>«${esc(clan.name)}»</b><button class="link" id="c-leave">выйти</button></div>
+      <div>${clan.members.map((m) => `${esc(m.name)} (${m.level})${m.leader ? ' — глава' : ''}`).join(', ')}</div>
+      ${clan.asks.length ? `<p>Просят помощи со стройкой: ${clan.asks.map((a) => esc(a.name)).join(', ')} <button id="c-help">Помочь всем</button></p>` : ''}
+      ${clan.rallies.map((r) => `<p>Сбор на крепость: мощь ${r.power}, участников ${r.people}, выход через ${left(r.secondsLeft)} ${r.joined ? '(вы в сборе)' : `<button data-join="${r.id}">Вступить всем войском</button>`}</p>`).join('')}
+      ${castle.queue.some((q) => q.started) ? '<p><button id="c-ask">Попросить помощи со стройкой</button></p>' : ''}`
+      : `<p class="muted">Вы не в клане. В клане до ${realm.clans[0]?.max || 20} человек: помощь со стройкой и сбор на крепости разбойников.</p>
+      ${realm.clans.map((c) => `<div class="row spread"><span>«${esc(c.name)}», ${c.members} из ${c.max}</span><button data-clan="${c.id}">Вступить</button></div>`).join('')}
+      <div class="row"><input id="c-name" placeholder="Название клана" maxlength="24"><button id="c-create">Основать (200 золота)</button></div>`}</div>
+  </div>`;
+  $sheet.classList.remove('hidden');
+  drawRealm();
+  // Пока карта открыта, она сама обновляется, если игрок ничего не вводит.
+  clearInterval(realmTimer);
+  realmTimer = setInterval(() => {
+    if ($sheet.classList.contains('hidden') || !document.getElementById('realm-map')) return clearInterval(realmTimer);
+    if (!$sheet.contains(document.activeElement) || document.activeElement.tagName !== 'INPUT') showRealm(true);
+  }, 5000);
+  const act = async (o) => {
+    try { setCastle(await api.order(o)); } catch (e) { if (e.castle) setCastle(e.castle); toast(e.message, true); }
+    showRealm(true);
+  };
+  const picked = () => Object.fromEntries([...$sheet.querySelectorAll('[data-go]')].map((el) => [el.dataset.go, Math.max(0, Number(el.value) | 0)]));
+  document.getElementById('close').onclick = closeSheet;
+  const cv = document.getElementById('realm-map');
+  cv.onclick = (ev) => {
+    const r = cv.getBoundingClientRect();
+    const x = ((ev.clientX - r.left) / r.width) * realm.size, y = ((ev.clientY - r.top) / r.height) * realm.size;
+    const near = realm.sites.map((s) => [Math.hypot(s.x + 0.5 - x, s.y + 0.5 - y), s]).sort((a, b) => a[0] - b[0])[0];
+    if (near && near[0] < 5) { pickedSite = near[1].id; showRealm(true); }
+  };
+  document.getElementById('r-march')?.addEventListener('click', () => act({ type: 'march', target: site.id, army: picked() }));
+  document.getElementById('r-rally')?.addEventListener('click', () => act({ type: 'rally_open', target: site.id, minutes: 10, army: picked() }));
+  document.getElementById('r-scout')?.addEventListener('click', () => act({ type: 'scout', target: site.id }));
+  $sheet.querySelectorAll('[data-recall]').forEach((el) => (el.onclick = () => act({ type: 'recall', marchId: el.dataset.recall })));
+  $sheet.querySelectorAll('[data-clan]').forEach((el) => (el.onclick = () => act({ type: 'clan_join', clanId: el.dataset.clan })));
+  $sheet.querySelectorAll('[data-join]').forEach((el) => (el.onclick = () => act({ type: 'rally_join', rallyId: el.dataset.join, army: castle.army.byType })));
+  document.getElementById('c-create')?.addEventListener('click', () => act({ type: 'clan_create', name: document.getElementById('c-name').value }));
+  document.getElementById('c-leave')?.addEventListener('click', () => act({ type: 'clan_leave' }));
+  document.getElementById('c-help')?.addEventListener('click', () => act({ type: 'clan_help' }));
+  document.getElementById('c-ask')?.addEventListener('click', () => act({ type: 'help_ask', queueId: castle.queue.find((q) => q.started).id }));
+}
+
+function drawRealm() {
+  const cv = document.getElementById('realm-map');
+  if (!cv || !realm) return;
+  const k = 6, n = realm.size;
+  cv.width = cv.height = n * k;
+  const g = cv.getContext('2d');
+  g.fillStyle = '#26331f';
+  g.fillRect(0, 0, n * k, n * k);
+  // Кольца зон: к центру богаче и опаснее.
+  g.strokeStyle = 'rgba(255,255,255,.08)';
+  for (let l = 1; l < 6; l++) { const d = Math.sqrt(l / 6) * (n / 2) * k; g.strokeRect((n * k) / 2 - d, (n * k) / 2 - d, d * 2, d * 2); }
+  const at = (s) => [(s.x + 0.5) * k, (s.y + 0.5) * k];
+  const me = realm.sites.find((s) => s.mine);
+  for (const m of realm.marches) {
+    const t = realm.sites.find((s) => s.id === m.target);
+    if (!t || !me) continue;
+    g.strokeStyle = 'rgba(217,164,65,.7)'; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(...at(me)); g.lineTo(...at(t)); g.stroke(); g.setLineDash([]);
+  }
+  g.font = 'bold 11px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  for (const s of realm.sites) {
+    const [x, y] = at(s);
+    g.fillStyle = s.mine ? '#d9a441' : SITE_COLORS[s.kind];
+    g.beginPath();
+    if (s.kind === 'castle' || s.kind === 'fort') g.rect(x - 7, y - 7, 14, 14); else g.arc(x, y, 7, 0, 7);
+    g.fill();
+    if (s.id === pickedSite) { g.strokeStyle = '#fff'; g.lineWidth = 2; g.strokeRect(x - 10, y - 10, 20, 20); g.lineWidth = 1; }
+    g.fillStyle = '#111'; g.fillText(String(s.level), x, y + 0.5);
+  }
 }
 
 const SIDE_NAMES = { north: 'с севера', east: 'с востока', south: 'с юга', west: 'с запада' };

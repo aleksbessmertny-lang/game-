@@ -57,6 +57,13 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Meadow")
 	float RectYaw = 0.f;
 
+	/** Дальше CullEnd от камеры кустики не рисуются, между CullStart и CullEnd плавно редеют (0 — рисовать всегда). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Meadow")
+	int32 CullStart = 0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Meadow")
+	int32 CullEnd = 0;
+
 	/** Пересадить всё заново по текущим настройкам. */
 	UFUNCTION(BlueprintCallable, CallInEditor, Category = "Meadow")
 	void Rebuild();

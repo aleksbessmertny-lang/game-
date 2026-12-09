@@ -31,6 +31,11 @@ void AKPMeadowActor::Rebuild()
 		C->SetMobility(EComponentMobility::Static);
 		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);   // трава не мешает щелчкам по постройкам
 		C->SetCastShadow(false);
+		// трава не участвует в расчёте отражённого света и полей расстояний: на вид не влияет, а кадр ускоряет заметно
+		C->bAffectDistanceFieldLighting = false;
+		C->bAffectDynamicIndirectLighting = false;
+		C->bVisibleInRayTracing = false;
+		C->SetCullDistances(CullStart, CullEnd);
 		C->SetupAttachment(RootComponent);
 		AddInstanceComponent(C);
 		C->RegisterComponent();

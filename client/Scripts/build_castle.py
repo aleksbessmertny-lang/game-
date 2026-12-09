@@ -273,6 +273,15 @@ def plant(x, y, kinds, k=1.0):
         s = min(target / h, 1.6)
         a.set_actor_scale3d(unreal.Vector(s, s, s))
         a.set_folder_path("Окрестности/Деревья")
+        tc = a.static_mesh_component
+        tc.set_editor_property("affect_distance_field_lighting", False)
+        tc.set_editor_property("affect_dynamic_indirect_lighting", False)
+        tc.set_editor_property("visible_in_ray_tracing", False)
+        # деревья далеко от камеры не качаются: тогда их тени считаются один раз, а не каждый кадр
+        tc.set_editor_property("world_position_offset_disable_distance", 2500)
+        # тени нужны только у опушки; в глубине леса их всё равно не видно
+        if math.hypot(x, y) > 4800:
+            tc.set_editor_property("cast_shadow", False)
         return
     a = actors.spawn_actor_from_object(model_mesh(rnd.choice(kinds)), unreal.Vector(x, y, 0), unreal.Rotator(0, 0, rnd.uniform(0, 360)))
     s = k * rnd.uniform(0.65, 1.1)
@@ -282,9 +291,9 @@ def plant(x, y, kinds, k=1.0):
 planted = 0
 # лес стеной позади замка и по бокам: чем дальше, тем гуще и больше елей
 for _ in range(6000):
-    if planted >= 420:
+    if planted >= 270:
         break
-    r = rnd.uniform(3000, 9500); a = rnd.uniform(0, 2 * math.pi)
+    r = rnd.uniform(3000, 6800); a = rnd.uniform(0, 2 * math.pi)
     x, y = r * math.cos(a), r * math.sin(a)
     dense = min(1.0, (r - 3000) / 2500)
     if x > 1200 and r < 6000:
@@ -328,6 +337,7 @@ def meadow(label, meshes, count, inner, outer, smin, smax, seed, patchiness, rec
         nx, ny = max(1, int(fw / 350)), max(1, int(fh / 350))
         keep += [unreal.Vector(fx - fw / 2 + (i + 0.5) * fw / nx, fy - fh / 2 + (j + 0.5) * fh / ny, 330) for i in range(nx) for j in range(ny)]
     a.set_editor_property("keepouts", keep)
+    a.set_editor_property("cull_start", 6500); a.set_editor_property("cull_end", 9000)
     if rect:
         a.set_editor_property("rect_center", unreal.Vector(rect[0], rect[1], 0))
         a.set_editor_property("rect_size", unreal.Vector(rect[2], rect[3], 0))
@@ -338,15 +348,15 @@ GRASS_DIR = "/Game/PN_GrassLibrary/Meshes/grassMesh"
 FLOWER_DIR = "/Game/PN_MeadowFlowers/Meshes/flowerMesh"
 meadow("Трава", pack_meshes(GRASS_DIR, ["lowGrass_04_01_SM", "lowGrass_09_01_SM", "lowGrass_08_01_SM", "lowGrass_10_02_SM",
                                          "grass_09_03_mesh", "grass_09_09_mesh", "lowGrass_07_03_SM", "lowGrass_03_02_SM"]),
-       45000, 1520, 6500, 1.4, 2.6, 3, 0.55)
+       26000, 1520, 6000, 1.9, 3.3, 3, 0.55)
 meadow("Высокая трава", pack_meshes(GRASS_DIR, ["grass_12_11_mesh", "grass_12_12_mesh", "lowGrass_10_01_SM", "grass_05_04_mesh"]),
-       5000, 1520, 6000, 1.3, 2.2, 4, 0.9)
+       3500, 1520, 5500, 1.4, 2.4, 4, 0.9)
 meadow("Цветы", pack_meshes(FLOWER_DIR, ["flower_17_01", "flower_12_01", "flower_10_02", "flower_17_02", "flower_02_02", "flower_07_02"]),
-       5000, 1520, 5000, 1.5, 2.4, 5, 0.95)
+       3500, 1520, 4500, 1.6, 2.6, 5, 0.95)
 # поля: густая высокая трава поверх пашни
 CROP = pack_meshes(GRASS_DIR, ["grass_12_11_mesh", "grass_12_12_mesh", "lowGrass_10_01_SM"])
 for i, (fx, fy, fw, fh, yaw) in enumerate(FIELDS):
-    meadow(f"Поле {i + 1}", CROP, int(fw * fh / 10000 * 14), 0, 0, 1.5, 2.1, 20 + i, 0, rect=(fx, fy, fw - 60, fh - 60, yaw))
+    meadow(f"Поле {i + 1}", CROP, int(fw * fh / 10000 * 8), 0, 0, 1.5, 2.1, 20 + i, 0, rect=(fx, fy, fw - 60, fh - 60, yaw))
 
 # ---------- замок ----------
 # Постройки, стену и ворота рисует код игры (Source/KamennyPredel/KPCastleActor.cpp):

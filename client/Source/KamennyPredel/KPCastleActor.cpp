@@ -692,6 +692,8 @@ void AKPCastleActor::BeginPlay()
 		GetWorldTimerManager().SetTimer(Shot, FTimerDelegate::CreateLambda([]()
 		{
 			FScreenshotRequest::RequestScreenshot(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("kp_live.png")), true, false);
+			extern ENGINE_API float GAverageFPS;
+			UE_LOG(LogKP, Display, TEXT("KP_FPS %.1f"), GAverageFPS);
 		}), ShotEvery, true);
 	}
 

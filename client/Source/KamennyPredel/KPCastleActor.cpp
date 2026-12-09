@@ -893,6 +893,20 @@ void AKPCastleActor::BeginPlay()
 								.Font(FCoreStyle::GetDefaultFontStyle("Bold", 15))
 							]
 						]
+						+ SHorizontalBox::Slot().AutoWidth().Padding(12, 0, 0, 0)
+						[
+							SNew(SButton)
+							.ContentPadding(FMargin(18, 8))
+							.OnClicked_Lambda([Weak = TWeakObjectPtr<AKPCastleActor>(this)]()
+							{
+								if (Weak.IsValid()) { Weak->SendOrder(TEXT("typical"), FString()); }
+								return FReply::Handled();
+							})
+							[
+								SNew(STextBlock).Text(FText::FromString(TEXT("Типовая застройка")))
+								.Font(FCoreStyle::GetDefaultFontStyle("Bold", 15))
+							]
+						]
 					]
 				]
 			];
@@ -960,6 +974,14 @@ void AKPCastleActor::BeginPlay()
 	RefreshPanel();
 	Focus = Buildings.Num() > 0 ? BuildingCenter(Buildings[0]) : FVector::ZeroVector;
 	FParse::Value(FCommandLine::Get(), TEXT("KPZoom="), Zoom);
+	if (FParse::Param(FCommandLine::Get(), TEXT("KPTestTypical")))
+	{
+		FTimerHandle T;
+		GetWorldTimerManager().SetTimer(T, FTimerDelegate::CreateLambda([Weak = TWeakObjectPtr<AKPCastleActor>(this)]()
+		{
+			if (Weak.IsValid()) { Weak->SendOrder(TEXT("typical"), FString()); }
+		}), 7.f, true);
+	}
 	if (FParse::Param(FCommandLine::Get(), TEXT("KPTestTrial")))
 	{
 		FTimerHandle T;

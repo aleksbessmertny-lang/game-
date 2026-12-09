@@ -33,7 +33,7 @@ test('один и тот же бой даёт одну и ту же запись
 
 test('отпечаток записи не меняется от версии к версии', () => {
   // Если правила боя меняются нарочно, это число нужно обновить.
-  assert.equal(simulateBattle(base()).fingerprint, '0af0acec');
+  assert.equal(simulateBattle(base()).fingerprint, '051d5fb0');
 });
 
 test('повтор даёт тот же исход, что и бой', () => {

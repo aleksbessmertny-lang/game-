@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { newCastle, advance, applyOrder, castleView, recheckBattle, assignWorkers, residents } from '../src/core/castle.js';
+import { newCastle, advance, applyOrder, castleView, recheckBattle, assignWorkers, residents, placeBlock, polygon, reachOf, doctrineAt, siegeArmy } from '../src/core/castle.js';
 import { keepUpgradeCost, keepUpgradeMinutes, storageMeasure, VALUE, buildingCost, TICKS_PER_HOUR } from '../src/core/config.js';
 
 const H = TICKS_PER_HOUR;
@@ -31,7 +31,16 @@ test('шкала улучшения здания: четверть этапно�
   assert.equal(buildingCost('lumber', 2).wood, Math.round(30 * 5 * 0.25));
 });
 
-function place(s, type, x, y) {
+// Первое свободное место под здание, начиная от замка.
+function spot(s, type, skip = 0) {
+  for (let y = 24; y < 62; y += 2) for (let x = 24; x < 62; x += 2) {
+    if (!placeBlock(s, type, x, y) && skip-- <= 0) return [x, y];
+  }
+  throw new Error('нет места');
+}
+
+function place(s, type) {
+  const [x, y] = spot(s, type);
   const r = applyOrder(s, { type: 'build', buildingType: type, x, y });
   assert.equal(r.ok, true, `${type}: ${r.error}`);
   advance(s, s.queue.length ? Math.max(...s.queue.map((q) => q.endTick ?? s.tick)) : s.tick);
@@ -41,10 +50,10 @@ function place(s, type, x, y) {
 test('хозяйство: налог, лесопилка, цепочка хлеба', () => {
   const s = newCastle('t1', 'Проба');
   s.storage.wood = s.storage.stone = 5000 * 1000;
-  place(s, 'farm', 30, 30);
-  place(s, 'mill', 32, 30);
-  place(s, 'bakery', 34, 30);
-  place(s, 'lumber', 36, 30);
+  place(s, 'farm');
+  place(s, 'mill');
+  place(s, 'bakery');
+  place(s, 'lumber');
   const gold0 = s.storage.gold;
   advance(s, s.tick + H);
   assert.ok(s.storage.gold > gold0, 'налог идёт');
@@ -59,10 +68,10 @@ test('хозяйство: налог, лесопилка, цепочка хле�
 test('жители идут сначала в хлеб, ровно сколько нужно', () => {
   const s = newCastle('t2', 'Проба');
   s.storage.wood = s.storage.stone = 5000 * 1000;
-  place(s, 'farm', 30, 30);
-  place(s, 'mill', 32, 30);
-  place(s, 'bakery', 34, 30);
-  place(s, 'lumber', 36, 30);
+  place(s, 'farm');
+  place(s, 'mill');
+  place(s, 'bakery');
+  place(s, 'lumber');
   const { jobs } = assignWorkers(s);
   const lumber = s.buildings.find((b) => b.type === 'lumber');
   // 8 жителей едят 28,8 хлеба в час: на каждой ступени хватит одного работника (120 в час),
@@ -78,11 +87,17 @@ test('стройка: место, своя земля, строитель и о�
   s.storage.wood = s.storage.stone = s.storage.gold = 5000 * 1000;
   assert.equal(applyOrder(s, { type: 'build', buildingType: 'lumber', x: 43, y: 43 }).ok, false, 'занято замком');
   assert.equal(applyOrder(s, { type: 'build', buildingType: 'lumber', x: 2, y: 2 }).ok, false, 'чужая земля');
-  assert.equal(applyOrder(s, { type: 'build', buildingType: 'academy', x: 30, y: 30 }).ok, false, 'академия с 2-го уровня');
-  for (let i = 0; i < 3; i++) assert.equal(applyOrder(s, { type: 'build', buildingType: 'lumber', x: 24 + i * 2, y: 24 }).ok, true);
-  assert.equal(applyOrder(s, { type: 'build', buildingType: 'lumber', x: 34, y: 24 }).error, 'Очередь стройки полна');
+  const [ax, ay] = spot(s, 'lumber');
+  assert.equal(applyOrder(s, { type: 'build', buildingType: 'academy', x: ax, y: ay }).ok, false, 'академия с 2-го уровня');
+  for (let i = 0; i < 3; i++) {
+    const [x, y] = spot(s, 'lumber');
+    assert.equal(applyOrder(s, { type: 'build', buildingType: 'lumber', x, y }).ok, true);
+  }
+  const [bx, by] = spot(s, 'lumber');
+  assert.equal(applyOrder(s, { type: 'build', buildingType: 'lumber', x: bx, y: by }).error, 'Очередь стройки полна');
   assert.equal(s.queue.filter((q) => q.endTick !== null).length, 1, 'один строитель');
-  assert.equal(applyOrder(s, { type: 'build', buildingType: 'wall', x: 24, y: 30 }).ok, true, 'стена ставится сразу');
+  const [wx, wy] = spot(s, 'wall');
+  assert.equal(applyOrder(s, { type: 'build', buildingType: 'wall', x: wx, y: wy }).ok, true, 'стена ставится сразу');
   const lumber = s.buildings.find((b) => b.type === 'lumber');
   advance(s, s.tick + H);
   assert.equal(lumber.level, 1);
@@ -94,8 +109,8 @@ test('замок растёт только при опорных зданиях'
   s.storage.wood = s.storage.stone = s.storage.gold = 5000 * 1000;
   const keep = s.buildings.find((b) => b.type === 'keep');
   assert.match(applyOrder(s, { type: 'upgrade', buildingId: keep.id }).error, /Склад/);
-  place(s, 'warehouse', 30, 30);
-  place(s, 'barracks', 32, 30);
+  place(s, 'warehouse');
+  place(s, 'barracks');
   assert.equal(applyOrder(s, { type: 'upgrade', buildingId: keep.id }).ok, true);
   advance(s, s.tick + H);
   assert.equal(keep.level, 2);
@@ -106,7 +121,7 @@ test('наём и содержание войска', () => {
   const s = newCastle('t5', 'Проба');
   s.storage.wood = s.storage.stone = s.storage.gold = 5000 * 1000;
   assert.equal(applyOrder(s, { type: 'train', count: 2 }).ok, false, 'без казарм нельзя');
-  place(s, 'barracks', 30, 30);
+  place(s, 'barracks');
   assert.equal(applyOrder(s, { type: 'train', count: 2 }).ok, true);
   advance(s, s.tick + H);
   assert.equal(s.army.spearman, 2);
@@ -137,7 +152,8 @@ test('весь замок повторяем: те же приказы в те �
   const play = () => {
     const s = newCastle('same', 'Проба');
     advance(s, 50);
-    applyOrder(s, { type: 'build', buildingType: 'farm', x: 30, y: 30 });
+    const [x, y] = spot(s, 'farm');
+    applyOrder(s, { type: 'build', buildingType: 'farm', x, y });
     advance(s, 400);
     applyOrder(s, { type: 'collect' });
     advance(s, 3000);
@@ -162,11 +178,148 @@ test('рыцарь нанимается только с замком и каза
   const { siegeArmy } = await import('../src/core/castle.js');
   const s = newCastle('t10', 'Проба');
   s.storage.wood = s.storage.stone = s.storage.gold = 5000 * 1000;
-  place(s, 'barracks', 30, 30);
+  place(s, 'barracks');
   assert.match(applyOrder(s, { type: 'train', unit: 'knight' }).error, /замок 2-го уровня/);
   assert.equal(applyOrder(s, { type: 'train', unit: 'archer', count: 3 }).ok, true);
   // Состав осады растёт с угрозой; тараны появляются с 4-й.
   assert.equal(siegeArmy(1).ram, 0);
   assert.equal(siegeArmy(8).ram, 2);
   assert.ok(siegeArmy(5).knight > 0);
+});
+
+// ---------- четыре системы ядра ----------
+
+function rich(id) {
+  const s = newCastle(id, 'Проба');
+  for (const r of ['wood', 'stone', 'gold', 'bread']) s.storage[r] = 50000 * 1000;
+  return s;
+}
+const wallAt = (s, x, y, type = 'wall') => applyOrder(s, { type: 'build', buildingType: type, x, y });
+
+test('местность: лес и скалы есть, строить на них нельзя', () => {
+  const s = rich('land1');
+  const rows = castleView(s).terrain;
+  assert.equal(rows.length, 44);
+  const all = rows.join('');
+  assert.ok(all.includes('f') && all.includes('r') && all.includes('.'));
+  const y = rows.findIndex((r) => r.includes('f'));
+  const x = rows[y].indexOf('f');
+  assert.match(applyOrder(s, { type: 'build', buildingType: 'house', x: 22 + x, y: 22 + y }).error, /лес|скал|занято/i);
+});
+
+test('угодья: ферме нужна открытая земля, а стена её отрезает', () => {
+  const s = rich('land2');
+  place(s, 'farm');
+  const farm = s.buildings.find((b) => b.type === 'farm');
+  const before = castleView(s).buildings.find((b) => b.id === farm.id).eff;
+  assert.ok(before.land >= 50 && before.land <= 100);
+  // Обносим ферму стеной вплотную: поле за стеной больше не считается.
+  for (let d = -1; d <= 2; d++) for (const [x, y] of [[farm.x + d, farm.y - 1], [farm.x + d, farm.y + 2], [farm.x - 1, farm.y + d], [farm.x + 2, farm.y + d]]) wallAt(s, x, y);
+  const after = castleView(s).buildings.find((b) => b.id === farm.id).eff;
+  assert.equal(after.land, 50, 'за сплошной стеной угодий нет: остаётся половина');
+  assert.equal(after.haul, 80, 'и телеге до склада не проехать');
+  assert.ok(after.now <= before.now);
+});
+
+test('перестройка: восемь часов действует худшее из старого и нового', () => {
+  const s = rich('land3');
+  place(s, 'farm');
+  const farm = s.buildings.find((b) => b.type === 'farm');
+  const walls = [];
+  for (let d = -1; d <= 2; d++) for (const [x, y] of [[farm.x + d, farm.y - 1], [farm.x + d, farm.y + 2], [farm.x - 1, farm.y + d], [farm.x + 2, farm.y + d]]) {
+    if (wallAt(s, x, y).ok) walls.push(s.buildings[s.buildings.length - 1].id);
+  }
+  const low = castleView(s).buildings.find((b) => b.id === farm.id).eff.now;
+  for (const id of walls) applyOrder(s, { type: 'demolish', buildingId: id });
+  const eff = castleView(s).buildings.find((b) => b.id === farm.id).eff;
+  assert.equal(eff.now, low, 'стену снесли, но прежнее худшее значение ещё действует');
+  assert.ok(eff.holdSeconds > 0);
+  advance(s, s.tick + 8 * H + 1);
+  assert.ok(castleView(s).buildings.find((b) => b.id === farm.id).eff.now > low);
+});
+
+test('очки обороны: стены, башни, рвы и ямы делят один бюджет', () => {
+  const s = rich('def1');
+  const v = castleView(s);
+  assert.equal(v.defense.budget, 130);
+  let placed = 0;
+  let last = null;
+  for (let i = 0; i < 60 && (!last || last.ok); i++) {
+    const [x, y] = spot(s, 'road');
+    last = wallAt(s, x, y, 'pit');
+    if (last.ok) placed++;
+  }
+  assert.match(last.error, /очков обороны/);
+  assert.ok(placed >= 28 && placed <= 31, `ям поместилось ${placed}`);
+});
+
+test('глубина пролома: 40% в замке, остальное в складах по вместимости', () => {
+  const st = [
+    { id: 'k', type: 'keep', level: 1 }, { id: 'w1', type: 'warehouse', level: 1 }, { id: 'w2', type: 'warehouse', level: 1 },
+  ];
+  assert.equal(reachOf(st, ['w1']), 0.3);
+  assert.equal(reachOf(st, ['w1', 'w2']), 0.6);
+  assert.equal(reachOf(st, ['k', 'w1', 'w2']), 1);
+  assert.equal(reachOf([st[0]], ['k']), 1, 'без складов весь запас в замке');
+});
+
+test('осада уносит только из тех складов, до которых дошла', () => {
+  const s = rich('loot1');
+  place(s, 'warehouse');
+  place(s, 'warehouse');
+  s.threat = 4;
+  advance(s, 2 * H + 1);
+  const b = s.battles[0];
+  assert.ok(b.reach > 0, 'без войска и стен враг до чего-то дошёл');
+  const share = b.loot.wood / 50000;
+  assert.ok(share <= 0.3 * b.reach + 0.01, `унесено ${share} при глубине ${b.reach}`);
+});
+
+test('доктрины: состав меняется, сила остаётся', () => {
+  const seen = new Set();
+  for (let d = 0; d < 60; d++) seen.add(doctrineAt(d * 3 * 24 * H).key);
+  assert.ok(seen.size >= 4, 'за полгода приходят разные доктрины');
+  const a = siegeArmy(10, { mix: { spearman: 0.7, archer: 0.2, knight: 0.1 }, rams: 1 });
+  const b = siegeArmy(10, { mix: { spearman: 0.3, archer: 0.6, knight: 0.1 }, rams: 1 });
+  assert.ok(a.spearman > b.spearman && a.archer < b.archer);
+});
+
+test('полигон: пробный штурм ничего не меняет', () => {
+  const s = rich('poly1');
+  place(s, 'warehouse');
+  const before = JSON.stringify(s);
+  const r = polygon(s, { attackers: { spearman: 20, ram: 2 }, side: 'north', seed: 5 });
+  assert.equal(JSON.stringify(s), before);
+  assert.ok(r.events.length > 0 && r.units.length === 22);
+  assert.equal(polygon(s, { attackers: { spearman: 20, ram: 2 }, side: 'north', seed: 5 }).fingerprint, r.fingerprint);
+});
+
+test('черновики и код чертежа', () => {
+  const s = rich('draft1');
+  place(s, 'warehouse');
+  assert.equal(applyOrder(s, { type: 'draft_save', slot: 0 }).ok, true);
+  const code = castleView(s).drafts[0].code;
+  const other = rich('draft2');
+  assert.equal(applyOrder(other, { type: 'draft_import', slot: 1, code }).ok, true);
+  assert.equal(castleView(other).drafts[1].count, 2);
+  assert.equal(applyOrder(other, { type: 'draft_import', slot: 1, code: 'keep:0:0:1;keep:10:10:1' }).ok, false);
+  assert.ok(polygon(other, { draft: 1, attackers: { spearman: 5 } }));
+});
+
+test('приказ башне сохраняется и идёт в бой', () => {
+  const s = rich('tow1');
+  s.buildings.find((b) => b.type === 'keep').level = 2;
+  place(s, 'tower');
+  const tower = s.buildings.find((b) => b.type === 'tower');
+  assert.equal(applyOrder(s, { type: 'tower_order', buildingId: tower.id, target: 'rams', top: 'fast', hold: 3 }).ok, true);
+  assert.deepEqual(castleView(s).buildings.find((b) => b.id === tower.id).order, { target: 'rams', top: 'fast', hold: 3 });
+});
+
+test('оборона, изменённая после предупреждения, вступает в силу после боя', () => {
+  const s = rich('frozen1');
+  advance(s, 2 * H - 100);
+  assert.equal(s.siege.warned, true);
+  const [x, y] = spot(s, 'wall');
+  wallAt(s, x, y);
+  assert.ok(!s.siege.layout.some((b) => b.type === 'wall'));
 });

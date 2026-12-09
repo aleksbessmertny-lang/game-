@@ -42,6 +42,7 @@ export function httpApi() {
     castle: () => call('/api/castle'),
     order: (o) => call('/api/order', o).then((r) => r.castle),
     battle: (id) => call(`/api/battle/${id}`),
+    polygon: (opts) => call('/api/polygon', opts || {}),
     replay: (id) => call(`/api/battle/${id}/replay`),
     recheck: (id) => call(`/api/battle/${id}/check`),
     subscribe(onEvents) {

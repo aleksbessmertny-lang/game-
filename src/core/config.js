@@ -101,7 +101,7 @@ export const BUILDINGS = {
     name: 'Академия', size: 2, cost: { wood: 200, stone: 200, gold: 60 }, minutes: 8, needsKeep: 2,
   },
   tower: {
-    name: 'Башня', size: 2, cost: { wood: 40, stone: 160 }, minutes: 5, needsKeep: 2,
+    name: 'Башня', defense: true, size: 2, cost: { wood: 40, stone: 160 }, minutes: 5, needsKeep: 2,
   },
   hospital: {
     name: 'Лазарет', size: 2, cost: { wood: 160, stone: 100, gold: 40 }, minutes: 6, needsKeep: 2,
@@ -113,11 +113,20 @@ export const BUILDINGS = {
     name: 'Серебряный рудник', size: 2, cost: { wood: 300, stone: 300, gold: 100 }, minutes: 10, needsKeep: 3,
     workers: 2, produces: 'silver', perWorkerHour: 5.5, // 11 серебра в час с рудника [пример]
   },
+  road: {
+    name: 'Дорога', size: 1, cost: { stone: 1 }, minutes: 0, upgradable: false, // [задано заново]
+  },
+  moat: {
+    name: 'Ров', size: 1, cost: { wood: 4 }, minutes: 0, upgradable: false, defense: true, // [задано заново]
+  },
+  pit: {
+    name: 'Волчья яма', size: 1, cost: { wood: 10, gold: 5 }, minutes: 0, upgradable: false, defense: true, // [задано заново]
+  },
   wall: {
-    name: 'Стена', size: 1, cost: { stone: 2 }, minutes: 0, upgradable: false, // клетка стены 2 камня [пример]
+    name: 'Стена', defense: true, size: 1, cost: { stone: 2 }, minutes: 0, upgradable: false, // клетка стены 2 камня [пример]
   },
   gate: {
-    name: 'Ворота', size: 1, cost: { wood: 20, stone: 10 }, minutes: 0, upgradable: false,
+    name: 'Ворота', defense: true, size: 1, cost: { wood: 20, stone: 10 }, minutes: 0, upgradable: false,
   },
 };
 
@@ -139,6 +148,56 @@ export const STORAGE = {
   baseShare: 0.5,
   perWarehouse: 0.3,
   protectedPerWarehouse: 0.1, // [задано заново] доля меры, укрытая от грабежа, за каждый склад
+};
+
+// ---------- ядро: угодья и подвоз ----------
+// Ферме нужна открытая земля, лесопилке лес, каменоломне скалы — в квадрате вокруг здания;
+// стена эту землю отрезает. Числа формул — из документа дизайна; размер квадрата и
+// «бесплатный» путь [задано заново].
+export const LAND = {
+  radius: 4,   // клеток от края здания
+  fill: 0.5,   // n_ref — эта доля квадрата; 0 выключает правило
+  min: 50,     // процентов
+};
+export const HAUL = {
+  perStep: 1,    // процентов за шаг сверх бесплатных; 0 выключает правило
+  freeSteps: 8,  // d0: шагов до склада без потери
+  min: 80,       // процентов
+};
+// После перестройки стен, ворот, дорог и складов 8 часов действует худшее из старого и нового.
+export const REBUILD_HOLD_HOURS = 8;
+export const REBUILD_HOLD_TYPES = new Set(['wall', 'gate', 'road', 'warehouse', 'moat']);
+
+// ---------- ядро: добыча по глубине пролома ----------
+export const LOOT = {
+  byReach: 1,          // 0 возвращает плоское правило
+  keepShare: 0.4,      // доля запаса в главном замке, остальное в складах по вместимости
+  shieldReach: 0.5,    // с этой глубины замок считается взятым: падает угроза
+  ruinHours: 1,        // разорённое здание простаивает до часа и чинится само
+};
+
+// ---------- ядро: очки обороны ----------
+// D(L) = budgetShare × мощь эталонного войска уровня (около 780 на 6-м уровне).
+// Мощь стены, рва, ворот, ямы и башни выводится из их цены [выведено].
+export const DEFENSE = {
+  budgetShare: 1,
+  powerPerResident: 5,     // [выведено] 780 мощи при 156 жителях
+  structureCredit: 0.3,    // доля оборонной мощи построек, засчитываемая угрозой осад
+};
+
+// ---------- ядро: доктрины осад ----------
+// Раз в трое суток осады получают состав и сторону удара из расписания по зерну;
+// следующая доктрина видна за сутки. Сила и награда не меняются. Составы [задано заново].
+export const DOCTRINE = {
+  days: 3,
+  showAheadDays: 1,
+  list: [
+    { key: 'common', name: 'Общий приступ', mix: { spearman: 0.5, archer: 0.3, knight: 0.2 }, rams: 1 },
+    { key: 'shields', name: 'Стена щитов', mix: { spearman: 0.7, archer: 0.2, knight: 0.1 }, rams: 1 },
+    { key: 'arrows', name: 'Туча стрел', mix: { spearman: 0.3, archer: 0.6, knight: 0.1 }, rams: 1 },
+    { key: 'riders', name: 'Конный наскок', mix: { spearman: 0.3, archer: 0.2, knight: 0.5 }, rams: 1 },
+    { key: 'rams', name: 'Тараны', mix: { spearman: 0.5, archer: 0.3, knight: 0.2 }, rams: 3 },
+  ],
 };
 
 // ---------- строители ----------
@@ -254,6 +313,20 @@ export function storageMeasure(keepLevel) {
 /** Множитель здания от уровня: +10% за уровень. */
 export function levelFactor(level) {
   return 1 + BUILDING_LEVEL_BONUS * (level - 1);
+}
+
+/** Бюджет очков обороны на уровне замка. */
+export function defenseBudget(keepLevel) {
+  return Math.floor(DEFENSE.budgetShare * DEFENSE.powerPerResident * maxResidents(keepLevel));
+}
+
+/** Оборонная мощь постройки в десятых долях очка: её цена в золоте, делённая на цену единицы мощи. */
+export function defensePoints10(type, level = 1) {
+  const def = BUILDINGS[type];
+  if (!def.defense) return 0;
+  let value = 0;
+  for (const [r, n] of Object.entries(def.cost)) value += n * VALUE[r];
+  return Math.round((value / PRICE_PER_POWER) * levelFactor(level) * 10);
 }
 
 export function unitValue(type) {

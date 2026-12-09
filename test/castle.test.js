@@ -157,3 +157,16 @@ test('вид для клиента: цена закладки у каждого 
 test('неизвестный приказ отклоняется', () => {
   assert.equal(applyOrder(newCastle('t9', 'x'), { type: 'cheat' }).ok, false);
 });
+
+test('рыцарь нанимается только с замком и казармами 2-го уровня', async () => {
+  const { siegeArmy } = await import('../src/core/castle.js');
+  const s = newCastle('t10', 'Проба');
+  s.storage.wood = s.storage.stone = s.storage.gold = 5000 * 1000;
+  place(s, 'barracks', 30, 30);
+  assert.match(applyOrder(s, { type: 'train', unit: 'knight' }).error, /замок 2-го уровня/);
+  assert.equal(applyOrder(s, { type: 'train', unit: 'archer', count: 3 }).ok, true);
+  // Состав осады растёт с угрозой; тараны появляются с 4-й.
+  assert.equal(siegeArmy(1).ram, 0);
+  assert.equal(siegeArmy(8).ram, 2);
+  assert.ok(siegeArmy(5).knight > 0);
+});

@@ -42,6 +42,7 @@ export function httpApi() {
     castle: () => call('/api/castle'),
     order: (o) => call('/api/order', o).then((r) => r.castle),
     battle: (id) => call(`/api/battle/${id}`),
+    replay: (id) => call(`/api/battle/${id}/replay`),
     recheck: (id) => call(`/api/battle/${id}/check`),
     subscribe(onEvents) {
       const es = new EventSource(`/api/events?token=${encodeURIComponent(token)}`);

@@ -54,6 +54,7 @@ export function demoApi() {
       return r.ok ? Promise.resolve(world.view(id())) : fail(r.error);
     },
     battle: (bid) => Promise.resolve(world.battle(id(), bid)),
+    replay: (bid) => Promise.resolve(world.replay(id(), bid)),
     recheck: (bid) => Promise.resolve(world.recheck(id(), bid)),
     subscribe(onEvents) {
       subscribers.add(onEvents);

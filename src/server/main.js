@@ -196,6 +196,11 @@ async function handleApi(req, res, url) {
     const b = world.battle(castleId, m[1]);
     return b ? send(res, 200, b) : send(res, 404, { error: 'Нет такого боя' });
   }
+  m = path.match(/^\/api\/battle\/([\w-]+)\/replay$/);
+  if (m) {
+    const r = world.replay(castleId, m[1]);
+    return r ? send(res, 200, r) : send(res, 404, { error: 'Нет такого боя' });
+  }
   m = path.match(/^\/api\/battle\/([\w-]+)\/check$/);
   if (m) {
     const r = world.recheck(castleId, m[1]);

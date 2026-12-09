@@ -4,7 +4,7 @@
 // Его же раскладкой пользуется кнопка «типовая застройка».
 import {
   BUILDINGS, FIELD, HOUSES_PER_KEEP_LEVEL, BREAD_PER_RESIDENT_HOUR, REFERENCE_SHARE, KEEP_NEEDS, KEEP_MAX_LEVEL,
-  UNITS, LAND, VALUE, BUILDING_LEVEL_BONUS, buildingCost, keepUpgradeCost,
+  UNITS, LAND, VALUE, BUILDING_LEVEL_BONUS, buildingCost, keepUpgradeCost, MARCH,
 } from './config.js';
 import { applyOrder, placeBlock, keepLevel, residents, armyPower, assignWorkers } from './castle.js';
 import { terrainOf, GRASS, FOREST, ROCK } from './terrain.js';
@@ -17,6 +17,8 @@ const NEED = { farm: GRASS, lumber: FOREST, quarry: ROCK };
 export const BOT = {
   armyPowerPerResident: 5, // эталонное войско: около 780 мощи при 156 жителях
   warehouses: 2,
+  raidMargin: 2,   // в набег идёт отряд вдвое сильнее стражи
+  homeShare: 0.5,  // и только если дома остаётся половина эталонного войска
   paybackHours: 40, // улучшение добычи берём, если оно окупается за столько часов
 };
 
@@ -223,4 +225,27 @@ function bottleneck(state) {
     if (w > wait) { wait = w; worst = r; }
   }
   return worst;
+}
+
+/**
+ * Набеги эталонного игрока: на самый богатый лагерь, который отряд берёт с запасом,
+ * и только если дома остаётся войско под ближайшую осаду.
+ * world — мир (game.js), потому что поход — приказ карты.
+ */
+export function botRaid(world, id) {
+  const view = world.realmView(id);
+  const state = world.data.castles[id].state;
+  if (!view || view.marches.length >= MARCH.base + Math.floor(keepLevel(state) / MARCH.perKeepLevels)) return false;
+  const home = armyPower(state);
+  const camps = view.sites.filter((s) => s.kind === 'camp').sort((a, b) => b.level - a.level || a.travelSeconds - b.travelSeconds);
+  for (const camp of camps) {
+    const need = camp.power * BOT.raidMargin;
+    if (home - need < BOT.homeShare * residents(state) * BOT.armyPowerPerResident) continue;
+    // Отряд того же состава, что и войско, нужной силы.
+    const k = need / home;
+    const army = {};
+    for (const t of ['spearman', 'archer', 'knight']) army[t] = Math.min(state.army[t], Math.ceil(state.army[t] * k));
+    if (world.order(id, { type: 'march', target: camp.id, army }).ok) return true;
+  }
+  return false;
 }

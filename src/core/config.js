@@ -206,6 +206,57 @@ export const DOCTRINE = {
 // каждый её уровень выше первого прибавляет к добыче дерева и камня.
 export const ACADEMY = { outputPctPerLevel: 5, produces: ['wood', 'stone'] };
 
+// ---------- карта государства ----------
+// Размер карты, лагеря и их добыча — из примера; остальное задано заново до замера ботом.
+export const REALM = {
+  capacity: 24,          // [пример] замков в государстве
+  size: 88,              // [пример] сторона карты в клетках
+  camps: 6, campsPerCastle: 4, // [пример] предел лагерей на карте
+  campSeconds: 2400,     // [пример] раз во сколько секунд появляется лагерь на каждый замок
+  maxCampLevel: 6,       // [пример]
+  startCamps: 2, startDeposits: 1, startRadius: 6, // у нового замка рядом свои лагеря и месторождение
+  deposits: 3, depositsPerCastle: 1,  // [задано заново]
+  forts: 5,              // [задано заново] крепостей разбойников на карте
+  castleGap: 8,          // [задано заново] не ближе стольких клеток от другого замка
+};
+export const CAMP = {
+  lootValue: 110,        // [пример] ценность добычи за уровень лагеря, в золоте
+  lootSplit: { gold: 0.5, wood: 0.25, stone: 0.25 }, // [задано заново] из чего добыча, по ценности
+  powerPerLevel: 40,     // [задано заново] сила стражи за уровень
+};
+export const DEPOSIT = {
+  kinds: ['wood', 'stone', 'gold'],
+  stockValue: 3000,      // [задано заново] запас за уровень, в золоте
+  gatherMinutes: 30,     // [задано заново] сколько отряд копает
+};
+export const FORT = {
+  maxLevel: 10,          // [пример] десять уровней, берётся только сбором клана
+  powerPerLevel: 300,    // [задано заново]
+  lootValue: 1500,       // [задано заново] добыча за уровень, делится по вкладу мощи
+  respawnHours: 24,
+};
+export const MARCH = {
+  secondsPerTile: 12,    // [задано заново]
+  carryPerPower: 1,      // [пример] копейщик (мощь 10) уносит на 10 золота
+  plunderFactor: 4,      // [пример] из замка уносят вчетверо больше, чем с месторождения
+  base: 1, perKeepLevels: 2, // [пример] походов: один плюс по одному за каждые два уровня замка
+};
+export const PVP = {
+  lossRate: 0.5,         // [дизайн] ставка потери при нападении игрока
+  shieldHours: 8, newcomerShieldHours: 24, // [дизайн]
+  shieldReach: 0.5, shieldWindowHours: 8,  // [дизайн] щит, когда за 8 часов взято не меньше половины
+  sameAttackerDays: 7,   // [дизайн] от одного нападающего щит не чаще раза в 7 суток
+  shameRatio: 10, shameHours: 24, // [дизайн] метка позора за нападение на слабого в 10 раз
+};
+export const SCOUT = { goldPerLevel: 10 }; // [задано заново]
+export const CLAN = {
+  maxMembers: 20,        // [дизайн]
+  createGold: 200,       // [задано заново]
+  helpPct: 2, helpMinMinutes: 1, helpsMax: 10, // [задано заново] одна помощь срезает 2% стройки, но не меньше минуты
+  rallyMinMinutes: 5, rallyMaxMinutes: 60,
+};
+export const RELOCATE = { cooldownHours: 24 }; // [задано заново]
+
 // ---------- строители ----------
 export const BUILDERS = { start: 1, max: 4, queuePerBuilder: 2 }; // [пример]
 

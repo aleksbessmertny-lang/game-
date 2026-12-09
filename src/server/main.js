@@ -183,6 +183,7 @@ async function handleApi(req, res, url) {
   const castleId = user.castleId;
 
   if (path === '/api/castle') return send(res, 200, world.view(castleId));
+  if (path === '/api/realm') return send(res, 200, world.realmView(castleId));
 
   if (path === '/api/order' && req.method === 'POST') {
     const result = world.order(castleId, body);

@@ -146,7 +146,7 @@ class Builder:
             self.mats.append(mat)
         return self.mats.index(mat)
 
-    def log(self, p0, p1, r, mat, seg=12, rings=4, tile=1.6):
+    def log(self, p0, p1, r, mat, seg=12, rings=4, tile=1.6, r_end=None):
         """Бревно от p0 до p1: слегка неровное, с торцами."""
         p0 = Vector(p0); p1 = Vector(p1)
         axis = (p1 - p0); length = axis.length; axis.normalize()
@@ -159,7 +159,7 @@ class Builder:
         ring_verts = []
         for k in range(rings + 1):
             t = k / rings
-            rr = r * (1 + self.rng.uniform(-0.05, 0.05))
+            rr = (r if r_end is None else r + (r_end - r) * t) * (1 + self.rng.uniform(-0.05, 0.05))
             ring = []
             for s in range(seg):
                 a = 2 * math.pi * s / seg

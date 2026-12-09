@@ -191,7 +191,7 @@ def import_model(name):
             eal.save_loaded_asset(asset)
             unreal.log("KP_IMPORT " + asset.get_path_name())
 
-for model in ("izba", "wall", "tower", "gate"):
+for model in ("izba", "wall", "tower", "gate", "warehouse", "barracks", "bakery", "mill", "farm"):
     import_model(model)
 
 # ---------- замок ----------

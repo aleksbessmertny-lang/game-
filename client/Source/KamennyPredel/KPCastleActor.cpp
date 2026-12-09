@@ -313,7 +313,15 @@ void AKPCastleActor::BuildOne(const FKPBuilding& B)
 	const float K = LevelScale(B.Level);
 	float Top = 200;
 
-	if (B.Type == TEXT("farm"))
+	// Сначала пробуем модель из Blender (client/Models); с уровнем она подрастает.
+	// Если модели в проекте нет, ниже строится запасной вид из простых фигур.
+	const bool bHouse = B.Type == TEXT("house");
+	const float MS = 1.f + 0.07f * FMath::Clamp(B.Level - 1, 0, 9);
+	if (Model(bHouse ? TEXT("izba") : *B.Type, X - (bHouse ? 50.f : 0.f), Y, 6, FVector(MS)))
+	{
+		Top = 400 * MS;
+	}
+	else if (B.Type == TEXT("farm"))
 	{
 		// полоса ржи со снопами и сарай для молотьбы
 		Box(X - 40, Y, 6, 230, 340, 26, TEXT("field"));
@@ -354,14 +362,7 @@ void AKPCastleActor::BuildOne(const FKPBuilding& B)
 	}
 	else if (B.Type == TEXT("house"))
 	{
-		// изба: модель из Blender (Models/izba.py); с уровнем подрастает
-		const float S = 1.0f * (1.f + 0.07f * FMath::Clamp(B.Level - 1, 0, 9));
-		if (Model(TEXT("izba"), X, Y + 40, 6, FVector(S)))
-		{
-			Top = 330 * S;
-		}
-		else
-		{
+		// изба с крыльцом и трубой
 		const float W = LogWalls(X - 20, Y, 6, 210, 250, 130 * K);
 		Gable(X - 20, Y, W, 210, 250, 130, true);
 		Box(X + 115, Y + 60, 6, 70, 90, 40, TEXT("plank_a"));
@@ -370,7 +371,6 @@ void AKPCastleActor::BuildOne(const FKPBuilding& B)
 		Cyl(X + 145, Y + 100, 40, 12, 112, TEXT("log_b"));
 		Box(X - 60, Y - 50, W + 60, 34, 34, 120, TEXT("stone_dark"));
 		Top = W + 150;
-		}
 	}
 	else if (B.Type == TEXT("barracks"))
 	{

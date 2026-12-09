@@ -112,7 +112,8 @@ function render() {
     <p class="small muted">Нажмите на здание, чтобы улучшить, или на пустое место, чтобы построить.</p>
     <div class="plan" id="plan"><canvas id="terrain"></canvas>${plan}</div>
     <p class="small muted">Тёмно-зелёное — лес, серое — скалы. Очки обороны: ${fmt(c.defense.used)} из ${c.defense.budget}.</p>
-    <button id="polygon">Пробный штурм на полигоне</button>
+    <div class="row"><button id="typical">Типовая застройка</button><button id="polygon">Пробный штурм на полигоне</button></div>
+    <p class="small muted">«Типовая застройка» сама ставит то, что нужно замку сейчас и на что хватает ресурсов: хозяйство, дома, склады и кольцо стен.${c.academy?.outputPct ? ` Академия прибавляет к добыче дерева и камня ${c.academy.outputPct}%.` : ''}</p>
 
     <h2>Стройка ${c.queue.length}/${c.queueMax} · строителей ${c.builders}</h2>
     <div class="card">${c.queue.length ? c.queue.map((q) => `
@@ -137,6 +138,7 @@ function render() {
 
   drawTerrain(c);
   document.getElementById('polygon').onclick = showPolygon;
+  document.getElementById('typical').onclick = () => order({ type: 'typical' });
   const $plan = document.getElementById('plan');
   $plan.onclick = (ev) => {
     const el = ev.target.closest('[data-b]');
@@ -394,6 +396,7 @@ async function order(o) {
     if (o.type === 'upgrade' || o.type === 'heal') closeSheet();
     if (o.type === 'tower_order') toast('Приказ башне принят');
     if (o.type === 'collect') toast(castle.log[0]?.text || 'Собрано');
+    if (o.type === 'typical') toast(castle.log[0]?.text || 'Готово');
   } catch (e) {
     if (e.castle) setCastle(e.castle);
     toast(e.message, true);

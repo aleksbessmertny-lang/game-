@@ -16,7 +16,7 @@ export function terrainOf(castleId) {
   const rng = makeRng(hashString(`terrain:${castleId}`));
   const steps = new Uint8Array(STEPS * STEPS);
   const c = STEPS / 2;
-  const nearKeep = (x, y) => Math.abs(x - c + 0.5) < 3.5 && Math.abs(y - c + 0.5) < 3.5; // двор замка всегда чист
+  const nearKeep = (x, y) => Math.abs(x - c + 0.5) < 4.5 && Math.abs(y - c + 0.5) < 4.5; // двор замка всегда чист: в нём помещается кольцо стен [задано заново]
   const blob = (kind, size) => {
     let x = rng.int(STEPS), y = rng.int(STEPS);
     for (let placed = 0, tries = 0; placed < size && tries < size * 8; tries++) {
@@ -30,7 +30,7 @@ export function terrainOf(castleId) {
     }
   };
   for (let i = 0; i < 27; i++) blob(FOREST, 12);
-  for (let i = 0; i < 15; i++) blob(ROCK, 7);
+  for (let i = 0; i < 20; i++) blob(ROCK, 9);
   t = new Uint8Array(N * N);
   for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) t[y * N + x] = steps[(y >> 1) * STEPS + (x >> 1)];
   if (cache.size > 2000) cache.clear();

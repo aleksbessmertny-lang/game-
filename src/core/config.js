@@ -72,11 +72,11 @@ export const BUILDINGS = {
     name: 'Дом', size: 2, cost: { wood: 40, gold: 10 }, minutes: 1, upgradable: false,
   },
   lumber: {
-    name: 'Лесопилка', size: 2, cost: { wood: 30, gold: 10 }, minutes: 2,
+    name: 'Лесопилка', size: 2, cost: { wood: 30 }, minutes: 2,
     workers: 4, produces: 'wood', perWorkerHour: 60, // выработка [выведено]
   },
   quarry: {
-    name: 'Каменоломня', size: 2, cost: { wood: 60, gold: 10 }, minutes: 2,
+    name: 'Каменоломня', size: 2, cost: { wood: 60 }, minutes: 2,
     workers: 4, produces: 'stone', perWorkerHour: 21, // [выведено]
   },
   farm: {
@@ -92,19 +92,19 @@ export const BUILDINGS = {
     workers: 2, produces: 'bread', from: 'flour', perWorkerHour: 120, feeds: true,
   },
   warehouse: {
-    name: 'Склад', size: 2, cost: { wood: 80, stone: 40 }, minutes: 3,
+    name: 'Склад', size: 2, cost: { wood: 80, stone: 20 }, minutes: 3,
   },
   barracks: {
-    name: 'Казармы', size: 2, cost: { wood: 100, stone: 60, gold: 20 }, minutes: 4,
+    name: 'Казармы', size: 2, cost: { wood: 100, stone: 30, gold: 10 }, minutes: 4,
   },
   academy: {
-    name: 'Академия', size: 2, cost: { wood: 200, stone: 200, gold: 60 }, minutes: 8, needsKeep: 2,
+    name: 'Академия', size: 2, cost: { wood: 160, stone: 60, gold: 20 }, minutes: 8, needsKeep: 2,
   },
   tower: {
     name: 'Башня', defense: true, size: 2, cost: { wood: 40, stone: 160 }, minutes: 5, needsKeep: 2,
   },
   hospital: {
-    name: 'Лазарет', size: 2, cost: { wood: 160, stone: 100, gold: 40 }, minutes: 6, needsKeep: 2,
+    name: 'Лазарет', size: 2, cost: { wood: 120, stone: 40, gold: 20 }, minutes: 6, needsKeep: 2,
   },
   tavern: {
     name: 'Таверна', size: 2, cost: { wood: 300, stone: 150, gold: 100 }, minutes: 8, needsKeep: 3, upgradable: false,
@@ -156,7 +156,7 @@ export const STORAGE = {
 // «бесплатный» путь [задано заново].
 export const LAND = {
   radius: 4,   // клеток от края здания
-  fill: 0.5,   // n_ref — эта доля квадрата; 0 выключает правило
+  fill: 0.2,   // n_ref — эта доля квадрата; 0 выключает правило
   min: 50,     // процентов
 };
 export const HAUL = {
@@ -199,6 +199,12 @@ export const DOCTRINE = {
     { key: 'rams', name: 'Тараны', mix: { spearman: 0.5, archer: 0.3, knight: 0.2 }, rams: 3 },
   ],
 };
+
+// ---------- академия ----------
+// [задано заново] В примере пятый уровень замка шёл быстрее замысла, «потому что к нему изучены
+// исследования на производство». Пока исследований нет, их заменяет сама академия:
+// каждый её уровень выше первого прибавляет к добыче дерева и камня.
+export const ACADEMY = { outputPctPerLevel: 5, produces: ['wood', 'stone'] };
 
 // ---------- строители ----------
 export const BUILDERS = { start: 1, max: 4, queuePerBuilder: 2 }; // [пример]

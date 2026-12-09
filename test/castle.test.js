@@ -27,7 +27,7 @@ test('числа примера: лестница замка и склад', () 
 });
 
 test('шкала улучшения здания: четверть этапной цены', () => {
-  assert.deepEqual(buildingCost('lumber', 1), { wood: 30, gold: 10 });
+  assert.deepEqual(buildingCost('lumber', 1), { wood: 30 });
   assert.equal(buildingCost('lumber', 2).wood, Math.round(30 * 5 * 0.25));
 });
 
@@ -165,7 +165,7 @@ test('весь замок повторяем: те же приказы в те �
 test('вид для клиента: цена закладки у каждого здания', () => {
   const v = castleView(newCastle('t8', 'x'));
   const lumber = v.buildable.find((b) => b.type === 'lumber');
-  assert.deepEqual(lumber.cost, { wood: 30, gold: 10 });
+  assert.deepEqual(lumber.cost, { wood: 30 });
   assert.equal(lumber.size, 2);
   assert.ok(v.buildable.every((b) => b.type !== 'keep'));
 });

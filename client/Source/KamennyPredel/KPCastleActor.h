@@ -9,6 +9,7 @@ class UStaticMesh;
 class UStaticMeshComponent;
 class STextBlock;
 class SWidget;
+class SHorizontalBox;
 
 /** Одна постройка так, как её прислал сервер. */
 struct FKPBuilding
@@ -19,6 +20,7 @@ struct FKPBuilding
 	int32 X = -1;
 	int32 Y = -1;
 	bool bUpgrading = false;
+	bool bFixed = false;   // стена и ворота: на клетку не ставятся
 	// для панели выбранной постройки
 	FString Name;
 	int32 MaxLevel = 1;
@@ -88,7 +90,12 @@ private:
 	void OnClick();
 	void SelectAtScreen(const FVector2D& Screen);
 	void Select(const FString& Id);
-	void SendOrder(const FString& Type, const FString& BuildingId);
+	void SelectCell(int32 X, int32 Y);
+	void SendBuild(const FString& BuildingType);
+	int32 SelCellX = -1;                                  // выбранная свободная клетка
+	int32 SelCellY = -1;
+	TArray<TPair<FString, FString>> Buildable;            // что можно заложить: ключ и название
+	void SendOrder(const FString& Type, const FString& BuildingId, const FString& BuildingType = FString(), int32 X = -1, int32 Y = -1);
 	void OnOrder(FHttpRequestPtr Req, FHttpResponsePtr Res, bool bOk);
 	void RefreshPanel();
 	const FKPBuilding* FindBuilding(const FString& Id) const;
@@ -123,6 +130,7 @@ private:
 	TSharedPtr<STextBlock> PanelText;
 	TSharedPtr<STextBlock> NoticeText;
 	TSharedPtr<SWidget> UpgradeButton;
+	TSharedPtr<SHorizontalBox> BuildRow;
 	FString Notice;
 	void SetStatus(const FString& Text);
 };

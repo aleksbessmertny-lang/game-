@@ -1,6 +1,8 @@
 #include "KPCastleActor.h"
 
 #include "Camera/CameraActor.h"
+#include "Components/TextRenderComponent.h"
+#include "KPMeadowActor.h"
 #include "Components/SceneComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Dom/JsonObject.h"
@@ -125,6 +127,7 @@ UStaticMeshComponent* AKPCastleActor::Part(UStaticMesh* Mesh, const FVector& Bot
 	}
 	C->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
 	C->SetCollisionResponseToAllChannels(ECR_Block);
+	if (!PartTag.IsNone()) { C->ComponentTags.Add(PartTag); }
 	C->RegisterComponent();
 	if (!PartOwnerId.IsEmpty())
 	{
@@ -255,6 +258,7 @@ bool AKPCastleActor::Model(const TCHAR* Name, float X, float Y, float Z, const F
 	C->SetRelativeScale3D(Scale);
 	C->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
 	C->SetCollisionResponseToAllChannels(ECR_Block);
+	if (!PartTag.IsNone()) { C->ComponentTags.Add(PartTag); }
 	C->RegisterComponent();
 	if (!PartOwnerId.IsEmpty())
 	{
@@ -582,7 +586,7 @@ void AKPCastleActor::Rebuild()
 	GetComponents<UStaticMeshComponent>(Old);
 	for (UStaticMeshComponent* C : Old)
 	{
-		if (!C->ComponentHasTag(TEXT("battle")) && !C->ComponentHasTag(TEXT("terrain"))) { C->DestroyComponent(); }
+		if (C->ComponentTags.Num() == 0) { C->DestroyComponent(); } // бойцы, местность и карта живут своей жизнью
 	}
 	PartOwners.Reset();
 
@@ -907,6 +911,20 @@ void AKPCastleActor::BeginPlay()
 								.Font(FCoreStyle::GetDefaultFontStyle("Bold", 15))
 							]
 						]
+						+ SHorizontalBox::Slot().AutoWidth().Padding(12, 0, 0, 0)
+						[
+							SNew(SButton)
+							.ContentPadding(FMargin(18, 8))
+							.OnClicked_Lambda([Weak = TWeakObjectPtr<AKPCastleActor>(this)]()
+							{
+								if (Weak.IsValid()) { Weak->ToggleMap(); }
+								return FReply::Handled();
+							})
+							[
+								SAssignNew(MapButtonText, STextBlock).Text(FText::FromString(TEXT("Карта государства")))
+								.Font(FCoreStyle::GetDefaultFontStyle("Bold", 15))
+							]
+						]
 					]
 				]
 			];
@@ -982,6 +1000,30 @@ void AKPCastleActor::BeginPlay()
 			if (Weak.IsValid()) { Weak->SendOrder(TEXT("typical"), FString()); }
 		}), 7.f, true);
 	}
+	if (FParse::Param(FCommandLine::Get(), TEXT("KPTestMap")))
+	{
+		FTimerHandle T, T2;
+		TWeakObjectPtr<AKPCastleActor> W(this);
+		GetWorldTimerManager().SetTimer(T, FTimerDelegate::CreateLambda([W]() { if (W.IsValid()) { W->ToggleMap(); } }), 7.f, false);
+		GetWorldTimerManager().SetTimer(T2, FTimerDelegate::CreateLambda([W]()
+		{
+			if (!W.IsValid()) { return; }
+			for (const FKPSite& Site : W->Sites)
+			{
+				if (Site.Kind == TEXT("camp"))
+				{
+					APlayerController* PC = W->GetWorld()->GetFirstPlayerController();
+					W->Focus = W->SitePos(Site.X, Site.Y);
+					W->Zoom = 3200.f;
+					W->UpdateCamera();
+					W->SelectedSite = Site.Id;
+					W->RebuildRealm();
+					W->RefreshPanel();
+					break;
+				}
+			}
+		}), 16.f, false);
+	}
 	if (FParse::Param(FCommandLine::Get(), TEXT("KPTestTrial")))
 	{
 		FTimerHandle T;
@@ -1014,6 +1056,7 @@ void AKPCastleActor::EndPlay(const EEndPlayReason::Type Reason)
 	NoticeText.Reset();
 	BuildRow.Reset();
 	WarRow.Reset();
+	MapButtonText.Reset();
 	GetWorldTimerManager().ClearTimer(BattleTimer);
 	DemolishButton.Reset();
 	UpgradeButton.Reset();
@@ -1058,9 +1101,10 @@ void AKPCastleActor::ZoomAxis(float V)
 void AKPCastleActor::UpdateCamera()
 {
 	if (!ViewCam) { return; }
-	const float Limit = (LandTo - LandFrom) * CellSize / 2 + 1500.f;
-	Focus.X = FMath::Clamp(Focus.X, -Limit, Limit);
-	Focus.Y = FMath::Clamp(Focus.Y, -Limit, Limit);
+	const float Limit = bMapMode ? 44 * MapCell + 500.f : (LandTo - LandFrom) * CellSize / 2 + 1500.f;
+	const FVector Mid = bMapMode ? MapOrigin : FVector::ZeroVector;
+	Focus.X = FMath::Clamp(Focus.X, Mid.X - Limit, Mid.X + Limit);
+	Focus.Y = FMath::Clamp(Focus.Y, Mid.Y - Limit, Mid.Y + Limit);
 	const FRotator Rot(-40.f, 152.f, 0.f);
 	ViewCam->SetActorLocationAndRotation(GetActorTransform().TransformPosition(Focus) - Rot.Vector() * Zoom, Rot);
 }
@@ -1159,6 +1203,7 @@ void AKPCastleActor::OnSignIn(FHttpRequestPtr Req, FHttpResponsePtr Res, bool bO
 
 void AKPCastleActor::Poll()
 {
+	if (!Token.IsEmpty()) { PollRealm(); }
 	if (bRequestInFlight || Token.IsEmpty())
 	{
 		return;
@@ -1429,6 +1474,8 @@ void AKPCastleActor::ApplyCastle(const TSharedPtr<FJsonObject>& Castle)
 		(*Army)->TryGetNumberField(TEXT("soldiers"), Sol); (*Army)->TryGetNumberField(TEXT("power"), Power);
 		(*Army)->TryGetNumberField(TEXT("training"), Training); (*Army)->TryGetNumberField(TEXT("wounded"), Wounded);
 		WarLine = FString::Printf(TEXT("Воинов %d, сила %d"), (int32)Sol, (int32)Power);
+		const TSharedPtr<FJsonObject>* ByType = nullptr;
+		if ((*Army)->TryGetObjectField(TEXT("byType"), ByType)) { HomeArmy = *ByType; }
 		WoundedNow = (int32)Wounded;
 		Units.Reset();
 		const TArray<TSharedPtr<FJsonValue>>* UnitList = nullptr;
@@ -1508,6 +1555,7 @@ void AKPCastleActor::ApplyCastle(const TSharedPtr<FJsonObject>& Castle)
 	}
 	bBattlesSeen = true;
 	if (!LastBattleLine.IsEmpty()) { Text += TEXT("\n") + LastBattleLine; }
+	if (!RealmLine.IsEmpty()) { Text += TEXT("\n") + RealmLine; }
 	if (!QueueLine.IsEmpty())
 	{
 		Text += TEXT("\n") + QueueLine;
@@ -1558,6 +1606,15 @@ void AKPCastleActor::SelectAtScreen(const FVector2D& Screen)
 		{
 			Id = *Found;
 		}
+	}
+	if (bMapMode)
+	{
+		SelectedSite = Id.StartsWith(TEXT("site:")) ? Id.Mid(5) : FString();
+		Notice.Reset();
+		UE_LOG(LogKP, Display, TEXT("KP_SITE %s"), *SelectedSite);
+		RebuildRealm();
+		RefreshPanel();
+		return;
 	}
 	if (Id.IsEmpty() && Hit.bBlockingHit)
 	{
@@ -1627,6 +1684,60 @@ void AKPCastleActor::RefreshPanel()
 {
 	if (!PanelText.IsValid())
 	{
+		return;
+	}
+	if (bMapMode)
+	{
+		FString MapText = TEXT("Карта государства. Щёлкните по замку, лагерю, месторождению или крепости");
+		const FKPSite* Site = FindSite(SelectedSite);
+		if (Site)
+		{
+			const FString Way = FString::Printf(TEXT("путь %d с"), Site->Travel);
+			if (Site->Kind == TEXT("castle")) { MapText = FString::Printf(TEXT("%s%s, уровень %d, %s"), *Site->Name, Site->bMine ? TEXT(" (ваш)") : TEXT(""), Site->Level, *Way); }
+			else if (Site->Kind == TEXT("camp")) { MapText = FString::Printf(TEXT("Лагерь разбойников, уровень %d. Сила охраны %d, добыча около %d, %s"), Site->Level, Site->Power, Site->Loot, *Way); }
+			else if (Site->Kind == TEXT("fort")) { MapText = FString::Printf(TEXT("Крепость разбойников, уровень %d. Сила охраны %d, добыча около %d, %s"), Site->Level, Site->Power, Site->Loot, *Way); }
+			else
+			{
+				FString ResName = Site->Res;
+				if (ResourceNames.IsValid()) { ResourceNames->TryGetStringField(Site->Res, ResName); }
+				MapText = FString::Printf(TEXT("Месторождение: %s, уровень %d, %s"), *ResName, Site->Level, *Way);
+			}
+		}
+		PanelText->SetText(FText::FromString(MapText));
+		NoticeText->SetText(FText::FromString(Notice));
+		NoticeText->SetVisibility(Notice.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible);
+		if (BuildRow.IsValid()) { BuildRow->ClearChildren(); BuildRow->SetVisibility(EVisibility::Collapsed); }
+		if (DemolishButton.IsValid()) { DemolishButton->SetVisibility(EVisibility::Collapsed); }
+		UpgradeButton->SetVisibility(EVisibility::Collapsed);
+		if (WarRow.IsValid())
+		{
+			WarRow->ClearChildren();
+			const bool bTarget = Site && !Site->bMine;
+			if (bTarget)
+			{
+				const TCHAR* Types[] = { TEXT("march"), TEXT("scout") };
+				const TCHAR* Labels[] = { TEXT("Отправить всё войско в поход"), TEXT("Разведать") };
+				for (int32 i = 0; i < 2; ++i)
+				{
+					const FString Type = Types[i];
+					WarRow->AddSlot()
+					[
+						SNew(SButton)
+						.ContentPadding(FMargin(12, 6))
+						.OnClicked_Lambda([Weak = TWeakObjectPtr<AKPCastleActor>(this), Type]()
+						{
+							if (Weak.IsValid()) { Weak->SendOrder(Type, FString()); }
+							return FReply::Handled();
+						})
+						[
+							SNew(STextBlock).Text(FText::FromString(Labels[i]))
+							.Font(FCoreStyle::GetDefaultFontStyle("Bold", 12))
+						]
+					];
+				}
+			}
+			WarRow->SetVisibility(bTarget ? EVisibility::Visible : EVisibility::Collapsed);
+		}
 		return;
 	}
 	const FKPBuilding* B = FindBuilding(SelectedId);
@@ -1784,6 +1895,11 @@ void AKPCastleActor::SendOrder(const FString& Type, const FString& BuildingId, c
 		Body->SetNumberField(TEXT("x"), X);
 		Body->SetNumberField(TEXT("y"), Y);
 	}
+	if (Type == TEXT("march") || Type == TEXT("scout"))
+	{
+		Body->SetStringField(TEXT("target"), SelectedSite);
+		if (Type == TEXT("march") && HomeArmy.IsValid()) { Body->SetObjectField(TEXT("army"), HomeArmy); }
+	}
 	if (Type == TEXT("tower_order"))
 	{
 		if (const FKPBuilding* T = FindBuilding(BuildingId))
@@ -1815,6 +1931,273 @@ void AKPCastleActor::SendOrder(const FString& Type, const FString& BuildingId, c
 	});
 	Req->ProcessRequest();
 	UE_LOG(LogKP, Display, TEXT("KP_ORDER %s %s%s"), *Type, *BuildingId, *BuildingType);
+}
+
+// ---------------------------------------------------------------- карта государства
+// Что стоит на карте и где, присылает сервер (GET /api/realm). Лес, трава и камни вокруг — только украшение клиента.
+
+FVector AKPCastleActor::SitePos(int32 X, int32 Y) const
+{
+	return MapOrigin + FVector((Y - 43.5f) * MapCell, (X - 43.5f) * MapCell, 0.f);
+}
+
+const AKPCastleActor::FKPSite* AKPCastleActor::FindSite(const FString& Id) const
+{
+	return Id.IsEmpty() ? nullptr : Sites.FindByPredicate([&Id](const FKPSite& S) { return S.Id == Id; });
+}
+
+void AKPCastleActor::ToggleMap()
+{
+	bMapMode = !bMapMode;
+	Swap(Focus, OtherFocus);
+	Swap(Zoom, OtherZoom);
+	if (bMapMode)
+	{
+		// при первом входе смотрим на свой замок на карте
+		for (const FKPSite& S : Sites) { if (S.bMine && OtherFocus.Y < 40000.f && Focus.Equals(MapOrigin, 1.f)) { Focus = SitePos(S.X, S.Y); } }
+	}
+	SelectedSite.Reset();
+	Notice.Reset();
+	if (MapButtonText.IsValid()) { MapButtonText->SetText(FText::FromString(bMapMode ? TEXT("Вернуться в замок") : TEXT("Карта государства"))); }
+	UE_LOG(LogKP, Display, TEXT("KP_MAP %d"), bMapMode ? 1 : 0);
+	UpdateCamera();
+	RefreshPanel();
+}
+
+void AKPCastleActor::PollRealm()
+{
+	if (bRealmInFlight) { return; }
+	bRealmInFlight = true;
+	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Req = FHttpModule::Get().CreateRequest();
+	Req->SetURL(ServerUrl + TEXT("/api/realm"));
+	Req->SetVerb(TEXT("GET"));
+	Req->SetHeader(TEXT("Authorization"), TEXT("Bearer ") + Token);
+	Req->SetTimeout(5.f);
+	TWeakObjectPtr<AKPCastleActor> Weak(this);
+	Req->OnProcessRequestComplete().BindLambda([Weak](FHttpRequestPtr R, FHttpResponsePtr S, bool bOk)
+	{
+		if (!Weak.IsValid()) { return; }
+		Weak->bRealmInFlight = false;
+		TSharedPtr<FJsonObject> Obj;
+		if (bOk && S.IsValid() && S->GetResponseCode() == 200
+			&& FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(S->GetContentAsString()), Obj) && Obj.IsValid())
+		{
+			Weak->ApplyRealm(Obj);
+		}
+	});
+	Req->ProcessRequest();
+}
+
+void AKPCastleActor::ApplyRealm(const TSharedPtr<FJsonObject>& Realm)
+{
+	const TArray<TSharedPtr<FJsonValue>>* List = nullptr;
+	if (!Realm->TryGetArrayField(TEXT("sites"), List)) { return; }
+	Sites.Reset();
+	FString Signature;
+	for (const TSharedPtr<FJsonValue>& V : *List)
+	{
+		const TSharedPtr<FJsonObject>* O = nullptr;
+		FKPSite S;
+		if (!V->TryGetObject(O) || !(*O)->TryGetStringField(TEXT("id"), S.Id)) { continue; }
+		double X = 0, Y = 0, Level = 1, Power = 0, Loot = 0, Travel = 0;
+		(*O)->TryGetStringField(TEXT("kind"), S.Kind); (*O)->TryGetStringField(TEXT("name"), S.Name); (*O)->TryGetStringField(TEXT("res"), S.Res);
+		(*O)->TryGetNumberField(TEXT("x"), X); (*O)->TryGetNumberField(TEXT("y"), Y); (*O)->TryGetNumberField(TEXT("level"), Level);
+		(*O)->TryGetNumberField(TEXT("power"), Power); (*O)->TryGetNumberField(TEXT("lootValue"), Loot); (*O)->TryGetNumberField(TEXT("travelSeconds"), Travel);
+		(*O)->TryGetBoolField(TEXT("mine"), S.bMine);
+		S.X = (int32)X; S.Y = (int32)Y; S.Level = (int32)Level; S.Power = (int32)Power; S.Loot = (int32)Loot; S.Travel = (int32)Travel;
+		Signature += FString::Printf(TEXT("%s:%d:%d:%d;"), *S.Id, S.X, S.Y, S.Level);
+		Sites.Add(S);
+	}
+	// походы и последнее донесение — в верхнюю надпись
+	RealmLine.Reset();
+	const TArray<TSharedPtr<FJsonValue>>* Marches = nullptr;
+	if (Realm->TryGetArrayField(TEXT("marches"), Marches) && Marches->Num() > 0)
+	{
+		RealmLine = TEXT("Походы:");
+		for (const TSharedPtr<FJsonValue>& V : *Marches)
+		{
+			const TSharedPtr<FJsonObject>* O = nullptr;
+			if (!V->TryGetObject(O)) { continue; }
+			FString Phase; double Left = 0;
+			(*O)->TryGetStringField(TEXT("phase"), Phase); (*O)->TryGetNumberField(TEXT("secondsLeft"), Left);
+			RealmLine += FString::Printf(TEXT(" %s, ещё %d с;"), Phase == TEXT("out") ? TEXT("идёт к цели") : Phase == TEXT("work") ? TEXT("на месте") : TEXT("возвращается"), (int32)Left);
+		}
+	}
+	const TArray<TSharedPtr<FJsonValue>>* Reports = nullptr;
+	if (Realm->TryGetArrayField(TEXT("reports"), Reports) && Reports->Num() > 0)
+	{
+		const TSharedPtr<FJsonObject>* O = nullptr;
+		FString ReportText;
+		// свежее донесение может стоять первым или последним: берём то, у которого меньше secondsAgo, иначе последнее
+		if (Reports->Last()->TryGetObject(O) && (*O)->TryGetStringField(TEXT("text"), ReportText))
+		{
+			double AgoLast = 0, AgoFirst = 0;
+			const TSharedPtr<FJsonObject>* First = nullptr;
+			FString FirstText;
+			if ((*O)->TryGetNumberField(TEXT("secondsAgo"), AgoLast) && (*Reports)[0]->TryGetObject(First)
+				&& (*First)->TryGetNumberField(TEXT("secondsAgo"), AgoFirst) && AgoFirst < AgoLast && (*First)->TryGetStringField(TEXT("text"), FirstText))
+			{
+				ReportText = FirstText;
+			}
+			RealmLine += FString::Printf(TEXT("%sДонесение: %s"), RealmLine.IsEmpty() ? TEXT("") : TEXT("\n"), *ReportText);
+		}
+	}
+	if (Signature != RealmSignature)
+	{
+		RealmSignature = Signature;
+		if (!bRealmBuilt) { bRealmBuilt = true; BuildRealmLand(); }
+		RebuildRealm();
+		if (bMapMode) { RefreshPanel(); }
+	}
+}
+
+void AKPCastleActor::BuildRealmLand()
+{
+	// Земля карты и её украшение: трава, рощи, камни. Один раз за запуск.
+	UStaticMesh* Plane = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane"));
+	UMaterialInterface* Grass = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/M_Grass.M_Grass"));
+	for (int32 i = -2; i <= 2 && Plane; ++i)
+	{
+		for (int32 j = -2; j <= 2; ++j)
+		{
+			UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
+			C->SetMobility(EComponentMobility::Movable);
+			C->SetStaticMesh(Plane);
+			C->SetupAttachment(GetRootComponent());
+			C->SetRelativeLocation(MapOrigin + FVector(i * 12000.f, j * 12000.f, 0.f));
+			C->SetRelativeScale3D(FVector(120.f, 120.f, 1.f));
+			if (Grass) { C->SetMaterial(0, Grass); }
+			C->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+			C->SetCollisionResponseToAllChannels(ECR_Block);
+			C->ComponentTags.Add(TEXT("realmland"));
+			C->RegisterComponent();
+		}
+	}
+	TArray<FVector> Keep;
+	for (const FKPSite& S : Sites)
+	{
+		const FVector P = SitePos(S.X, S.Y) - MapOrigin;
+		Keep.Add(FVector(P.X, P.Y, 650.f));
+	}
+	auto Scatter = [this, &Keep](const TArray<FString>& Paths, int32 Count, float SMin, float SMax, int32 Seed, float Patch, float Noise, bool bShadow, int32 CullA, int32 CullB)
+	{
+		AKPMeadowActor* A = GetWorld()->SpawnActor<AKPMeadowActor>(AKPMeadowActor::StaticClass(), GetActorTransform().TransformPosition(MapOrigin), FRotator::ZeroRotator);
+		if (!A) { return; }
+		for (const FString& Path : Paths)
+		{
+			if (UStaticMesh* M = LoadObject<UStaticMesh>(nullptr, *Path, nullptr, LOAD_NoWarn | LOAD_Quiet)) { A->Meshes.Add(M); }
+		}
+		A->Count = Count; A->Inner = 0.f; A->Outer = 46 * MapCell * 1.3f; A->MinScale = SMin; A->MaxScale = SMax;
+		A->Seed = Seed; A->Patchiness = Patch; A->NoiseScale = Noise; A->bShadows = bShadow;
+		A->CullStart = CullA; A->CullEnd = CullB; A->Keepouts = Keep;
+		A->Rebuild();
+	};
+	const FString SpruceDir = TEXT("/Game/PN_interactiveSpruceForest/Meshes/");
+	TArray<FString> Spruces;
+	for (int32 i = 1; i <= 3; ++i) { Spruces.Add(FString::Printf(TEXT("%sfull/low/spruce_full_0%d_low.spruce_full_0%d_low"), *SpruceDir, i, i)); }
+	for (int32 i = 1; i <= 4; ++i) { Spruces.Add(FString::Printf(TEXT("%shalf/low/spruce_half_0%d_low.spruce_half_0%d_low"), *SpruceDir, i, i)); }
+	Scatter(Spruces, 5200, 0.32f, 0.55f, 11, 0.9f, 3600.f, true, 0, 0);
+	const FString GrassDir = TEXT("/Game/PN_GrassLibrary/Meshes/grassMesh/");
+	TArray<FString> Grasses;
+	for (const TCHAR* N : { TEXT("lowGrass_04_01_SM"), TEXT("lowGrass_09_01_SM"), TEXT("lowGrass_08_01_SM"), TEXT("grass_09_03_mesh"), TEXT("grass_12_11_mesh") })
+	{
+		Grasses.Add(FString::Printf(TEXT("%s%s.%s"), *GrassDir, N, N));
+	}
+	Scatter(Grasses, 12000, 2.2f, 3.8f, 12, 0.6f, 900.f, false, 4200, 6500);
+	Scatter({ TEXT("/Game/Models/rock/rock/StaticMeshes/rock.rock") }, 160, 0.7f, 1.9f, 13, 0.99f, 2500.f, true, 0, 0);
+}
+
+void AKPCastleActor::RebuildRealm()
+{
+	TArray<UStaticMeshComponent*> Old;
+	GetComponents<UStaticMeshComponent>(Old);
+	for (UStaticMeshComponent* C : Old)
+	{
+		if (C->ComponentHasTag(TEXT("realm"))) { PartOwners.Remove(C); C->DestroyComponent(); }
+	}
+	TArray<UTextRenderComponent*> OldText;
+	GetComponents<UTextRenderComponent>(OldText);
+	for (UTextRenderComponent* C : OldText) { C->DestroyComponent(); }
+	if (!CubeMesh) { Rebuild(); }
+
+	PartTag = TEXT("realm");
+	for (const FKPSite& S : Sites)
+	{
+		PartOwnerId = TEXT("site:") + S.Id;
+		const FVector P = SitePos(S.X, S.Y);
+		const float K = 1.f + 0.05f * FMath::Clamp(S.Level - 1, 0, 9);
+		float Top = 300.f;
+		if (S.Kind == TEXT("castle"))
+		{
+			// замок игрока: терем за частоколом, над своим золотой стяг
+			Model(TEXT("keep"), P.X, P.Y, 0, FVector(0.42f * K));
+			for (int32 i = 0; i < 4; ++i)
+			{
+				const float A = i * 90.f;
+				const FVector D = FRotator(0, A, 0).RotateVector(FVector(330, 0, 0));
+				Model(TEXT("wall"), P.X + D.X, P.Y + D.Y, 0, FVector(0.5f, 1.3f, 0.5f), A);
+				const FVector Corner = FRotator(0, A + 45.f, 0).RotateVector(FVector(466, 0, 0));
+				Model(TEXT("tower"), P.X + Corner.X, P.Y + Corner.Y, 0, FVector(0.4f));
+			}
+			Cyl(P.X, P.Y, 0, 12, 620, TEXT("wood"));
+			Box(P.X, P.Y + 60, 520, 8, 120, 80, S.bMine ? TEXT("gold") : TEXT("flag"));
+			Top = 640.f;
+		}
+		else if (S.Kind == TEXT("camp"))
+		{
+			// лагерь разбойников: шатры вокруг костра, частокол из кольев
+			for (int32 i = 0; i < 3 + S.Level / 3; ++i)
+			{
+				const FVector D = FRotator(0, i * 97.f, 0).RotateVector(FVector(150 + 25 * (i % 2), 0, 0));
+				Cone(P.X + D.X, P.Y + D.Y, 0, 150, 170, TEXT("thatch"));
+			}
+			Cyl(P.X, P.Y, 0, 60, 14, TEXT("stone_dark"));
+			Cone(P.X, P.Y, 14, 36, 50, TEXT("flag"));
+			for (int32 i = 0; i < 14; ++i)
+			{
+				const FVector D = FRotator(0, i * 360.f / 14, 0).RotateVector(FVector(300, 0, 0));
+				Cone(P.X + D.X, P.Y + D.Y, 0, 26, 120, TEXT("wood"));
+			}
+			Top = 220.f;
+		}
+		else if (S.Kind == TEXT("fort"))
+		{
+			// крепость разбойников: высокая башня за стеной с угловыми башнями
+			Model(TEXT("tower"), P.X, P.Y, 0, FVector(0.85f * K, 0.85f * K, 1.1f * K));
+			for (int32 i = 0; i < 4; ++i)
+			{
+				const float A = i * 90.f;
+				const FVector D = FRotator(0, A, 0).RotateVector(FVector(380, 0, 0));
+				Model(TEXT("wall"), P.X + D.X, P.Y + D.Y, 0, FVector(0.6f, 1.5f, 0.6f), A);
+				const FVector Corner = FRotator(0, A + 45.f, 0).RotateVector(FVector(537, 0, 0));
+				Model(TEXT("tower"), P.X + Corner.X, P.Y + Corner.Y, 0, FVector(0.5f));
+			}
+			Cyl(P.X + 200, P.Y, 0, 12, 700, TEXT("wood"));
+			Box(P.X + 200, P.Y + 60, 600, 8, 120, 80, TEXT("log_dark"));
+			Top = 760.f;
+		}
+		else
+		{
+			// месторождение: по виду ресурса
+			const TCHAR* M = S.Res == TEXT("wood") ? TEXT("lumber") : S.Res == TEXT("stone") ? TEXT("quarry") : S.Res == TEXT("grain") || S.Res == TEXT("bread") ? TEXT("farm") : TEXT("silvermine");
+			if (!Model(M, P.X, P.Y, 0, FVector(0.75f * K))) { Box(P.X, P.Y, 0, 200, 200, 120, TEXT("stone")); }
+			Top = 320.f;
+		}
+		if (S.Id == SelectedSite) { SelectionFrame(P.X, P.Y, 620); }
+		// уровень над объектом: цифра, повёрнутая к камере
+		UTextRenderComponent* T = NewObject<UTextRenderComponent>(this);
+		T->SetupAttachment(GetRootComponent());
+		T->SetRelativeLocation(FVector(P.X, P.Y, Top + 90.f));
+		T->SetRelativeRotation(FRotator(40.f, 332.f, 0.f));
+		T->SetText(FText::AsNumber(S.Level));
+		T->SetWorldSize(190.f);
+		T->SetHorizontalAlignment(EHTA_Center);
+		T->SetTextRenderColor(S.Kind == TEXT("castle") ? FColor(255, 215, 90) : S.Kind == TEXT("deposit") ? FColor(170, 220, 255) : FColor(255, 110, 90));
+		T->SetCastShadow(false);
+		T->RegisterComponent();
+	}
+	PartOwnerId.Reset();
+	PartTag = NAME_None;
 }
 
 void AKPCastleActor::SendTrain(const FString& Unit, int32 Count)

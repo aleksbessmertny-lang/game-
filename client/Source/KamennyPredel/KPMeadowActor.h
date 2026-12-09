@@ -64,6 +64,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Meadow")
 	int32 CullEnd = 0;
 
+	/** Отбрасывать тени: для деревьев на карте. */
+	UPROPERTY(EditAnywhere, Category = "Луг")
+	bool bShadows = false;
+
+	/** Размер пятен, см: чем больше, тем крупнее рощи и поляны. */
+	UPROPERTY(EditAnywhere, Category = "Луг")
+	float NoiseScale = 700.f;
+
 	/** Пересадить всё заново по текущим настройкам. */
 	UFUNCTION(BlueprintCallable, CallInEditor, Category = "Meadow")
 	void Rebuild();

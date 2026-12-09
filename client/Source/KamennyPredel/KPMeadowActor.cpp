@@ -28,9 +28,9 @@ void AKPMeadowActor::Rebuild()
 		}
 		UHierarchicalInstancedStaticMeshComponent* C = NewObject<UHierarchicalInstancedStaticMeshComponent>(this, NAME_None, RF_Transactional);
 		C->SetStaticMesh(Mesh);
-		C->SetMobility(EComponentMobility::Static);
+		C->SetMobility(RootComponent && RootComponent->Mobility != EComponentMobility::Static ? EComponentMobility::Movable : EComponentMobility::Static); // в игре карту сажаем на ходу
 		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);   // трава не мешает щелчкам по постройкам
-		C->SetCastShadow(false);
+		C->SetCastShadow(bShadows);
 		// трава не участвует в расчёте отражённого света и полей расстояний: на вид не влияет, а кадр ускоряет заметно
 		C->bAffectDistanceFieldLighting = false;
 		C->bAffectDynamicIndirectLighting = false;
@@ -74,7 +74,7 @@ void AKPMeadowActor::Rebuild()
 		{
 			continue;
 		}
-		const float Noise = FMath::PerlinNoise2D((FVector2D(X, Y) + Shift) / 700.f) * 0.5f + 0.5f;
+		const float Noise = FMath::PerlinNoise2D((FVector2D(X, Y) + Shift) / FMath::Max(50.f, NoiseScale)) * 0.5f + 0.5f;
 		if (Rnd.FRand() < Patchiness * (1.f - Noise) * 1.6f)
 		{
 			continue;

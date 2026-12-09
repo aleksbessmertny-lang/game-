@@ -182,6 +182,30 @@ private:
 	FString RaidSide;
 	bool bTrial = false;
 	void SendTrial();
+
+	// ----- карта государства -----
+	struct FKPSite { FString Id; FString Kind; FString Name; FString Res; int32 X = 0; int32 Y = 0; int32 Level = 1; int32 Power = 0; int32 Loot = 0; int32 Travel = 0; bool bMine = false; };
+	TArray<FKPSite> Sites;
+	FString RealmSignature;
+	FString SelectedSite;
+	FString RealmLine;
+	bool bMapMode = false;
+	bool bRealmBuilt = false;
+	bool bRealmInFlight = false;
+	FVector MapOrigin = FVector(0.f, 80000.f, 0.f);
+	float MapCell = 250.f;
+	FVector OtherFocus = FVector(0.f, 80000.f, 0.f);
+	float OtherZoom = 5200.f;
+	FName PartTag;
+	TSharedPtr<class FJsonObject> HomeArmy;
+	TSharedPtr<STextBlock> MapButtonText;
+	void ToggleMap();
+	void PollRealm();
+	void ApplyRealm(const TSharedPtr<class FJsonObject>& Realm);
+	void RebuildRealm();
+	void BuildRealmLand();
+	FVector SitePos(int32 X, int32 Y) const;
+	const FKPSite* FindSite(const FString& Id) const;
 	void FetchReplay(const FString& BattleId);
 	void StartReplay(const TSharedPtr<class FJsonObject>& Replay);
 	void BattleTick();

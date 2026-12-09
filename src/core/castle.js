@@ -10,10 +10,11 @@ import {
   buildingCost, buildingMinutes, storageMeasure, levelFactor, unitValue, keepHours,
 } from './config.js';
 import { simulateBattle, RESULT_NAMES } from './battle.js';
+import { UNIT_TYPES } from './units.js';
 import { hashString } from './rng.js';
 
 // Меняется, когда устройство замка меняется так, что старые сохранения не годятся.
-export const CASTLE_VERSION = 2;
+export const CASTLE_VERSION = 3;
 
 const BUFFER_HOURS = 4; // [задано заново] сколько часов выработки здание держит у себя до сбора
 const LAND_FROM = (FIELD.size - FIELD.landStart) / 2;
@@ -34,9 +35,9 @@ export function newCastle(id, name) {
     buildings: [],
     builders: BUILDERS.start,
     queue: [],
-    army: { spearman: START.soldiers },
+    army: { ...START.army },
     training: [],
-    wounded: 0,
+    wounded: Object.fromEntries(UNIT_TYPES.map((t) => [t, 0])),
     hungry: { residents: false, army: false },
     acc: { tax: 0, eatRes: 0, eatArmy: 0, heal: 0, healStock: 0 },
     threat: START.threat,
@@ -82,8 +83,10 @@ export function protectedAmount(state) {
 }
 
 export function soldiers(state) {
-  return state.army.spearman;
+  return Object.values(state.army).reduce((a, b) => a + b, 0);
 }
+
+const totalWounded = (state) => Object.values(state.wounded).reduce((a, b) => a + b, 0);
 
 export function armyPower(state) {
   return Object.entries(state.army).reduce((s, [t, n]) => s + UNITS[t].power * n, 0);
@@ -258,17 +261,23 @@ function stepArmy(state, events) {
   if (head && state.tick >= head.endTick) {
     state.training.shift();
     state.army[head.unit] += 1;
-    if (state.training.length === 0) log(state, events, 'train_done', `Наём закончен: ${UNITS[head.unit].name.toLowerCase()}ов ${soldiers(state)}`);
+    if (!state.training.some((t) => t.unit === head.unit)) {
+      log(state, events, 'train_done', `Наём закончен: ${UNITS[head.unit].plural} ${state.army[head.unit]}`);
+    }
     if (state.training[0]) state.training[0].endTick = state.tick + trainTicks(state, state.training[0].unit);
   }
-  if (state.wounded > 0) {
+  if (totalWounded(state) > 0) {
     state.acc.healStock += drip(state.acc, 'heal', Math.round(HOSPITAL.healPerLevelHour * sumFactor(built(state, 'hospital')) * MILLI));
-    const healed = Math.min(state.wounded, Math.floor(state.acc.healStock / MILLI));
-    if (healed > 0) {
-      state.acc.healStock -= healed * MILLI;
-      state.wounded -= healed;
-      state.army.spearman += healed;
+    let healed = Math.floor(state.acc.healStock / MILLI);
+    state.acc.healStock -= healed * MILLI;
+    for (const t of UNIT_TYPES) {
+      const n = Math.min(healed, state.wounded[t]);
+      state.wounded[t] -= n;
+      state.army[t] += n;
+      healed -= n;
     }
+  } else {
+    state.acc.healStock = 0;
   }
 }
 
@@ -295,29 +304,56 @@ export function siegePower(state) {
   return state.threat * SIEGE.powerPerThreat;
 }
 
+/** Состав осады из угрозы [задано заново]. */
+export function siegeArmy(threat) {
+  const power = threat * SIEGE.powerPerThreat;
+  const army = { spearman: 0, archer: 0, knight: 0, ram: 0 };
+  let left = power;
+  if (threat >= SIEGE.ramEveryThreat) {
+    army.ram = Math.floor(threat / SIEGE.ramEveryThreat);
+    left -= army.ram * UNITS.ram.power;
+  }
+  const mix = threat >= SIEGE.knightsFromThreat ? SIEGE.mix : { spearman: SIEGE.mix.spearman + SIEGE.mix.knight, archer: SIEGE.mix.archer };
+  for (const [t, share] of Object.entries(mix)) army[t] = Math.floor((left * share) / UNITS[t].power);
+  if (army.spearman + army.archer + army.knight === 0) army.spearman = 1;
+  return army;
+}
+
 function siegeSize(state) {
-  return Math.max(1, Math.round(siegePower(state) / UNITS.spearman.power));
+  return Object.values(siegeArmy(state.threat)).reduce((a, b) => a + b, 0);
+}
+
+/** Снимок своей земли для боя: постройки с координатами от края своей земли. */
+export function battleLayout(state) {
+  return state.buildings
+    .filter((b) => b.level > 0)
+    .map((b) => ({ id: b.id, type: b.type, x: b.x - LAND_FROM, y: b.y - LAND_FROM, size: BUILDINGS[b.type].size, level: b.level }));
 }
 
 function runSiege(state, events) {
   const n = state.siege.n;
+  const enemy = siegeArmy(state.threat);
   const enemyPower = siegePower(state);
-  const attackers = siegeSize(state);
   const garrisonPower = armyPower(state);
-  const hasWall = state.buildings.some((b) => b.type === 'wall' && b.level > 0);
-  const hasGate = state.buildings.some((b) => b.type === 'gate' && b.level > 0);
+  const defenders = { ...state.army };
   const record = simulateBattle({
     seed: hashString(`${state.id}:${n}`),
-    attackers,
-    defenders: soldiers(state),
-    wallLevel: hasWall ? 1 : 0,
-    gateLevel: hasGate ? 1 : 0,
+    land: FIELD.landStart,
+    structures: battleLayout(state),
+    attackers: enemy,
+    defenders,
     hungry: state.hungry.army,
   });
-  const fallen = soldiers(state) - record.survivors.defenders;
-  const toHospital = Math.min(Math.floor(fallen * HOSPITAL.woundedShare), Math.max(0, hospitalPlaces(state) - state.wounded));
-  state.army.spearman = record.survivors.defenders;
-  state.wounded += toHospital;
+  // Павшие: 60% попадают в лазарет, если есть места [пример]. Таран в замке не воюет.
+  let places = Math.max(0, hospitalPlaces(state) - totalWounded(state));
+  const woundedNow = {};
+  for (const [t, lost] of Object.entries(record.fallen)) {
+    state.army[t] -= lost;
+    const w = Math.min(places, Math.floor(lost * HOSPITAL.woundedShare));
+    places -= w;
+    state.wounded[t] += w;
+    if (w) woundedNow[t] = w;
+  }
 
   const loot = {};
   let reward = 0;
@@ -326,21 +362,23 @@ function runSiege(state, events) {
     const prot = protectedAmount(state);
     for (const r of RESOURCES) {
       if (UNCAPPED.has(r)) continue;
-      const lost = Math.floor((Math.max(0, state.storage[r] - prot) * SIEGE.sackLoss));
+      const lost = Math.floor(Math.max(0, state.storage[r] - prot) * SIEGE.sackLoss);
       state.storage[r] -= lost;
       if (lost >= MILLI) loot[r] = units(lost);
     }
     state.threat = Math.max(1, state.threat - 1);
   } else {
-    const killed = attackers - record.survivors.attackers;
-    reward = Math.floor(killed * unitValue('spearman') * SIEGE.rewardShare);
+    // Награда — 15% ценности разбитого войска [пример].
+    for (const [t, k] of Object.entries(record.killed)) reward += k * unitValue(t);
+    reward = Math.floor(reward * SIEGE.rewardShare);
     addToStorage(state, 'gold', reward * MILLI);
     // Угрозу растит только войско: враг не дошёл, а гарнизон не слабее 65% его силы [пример].
     if (record.result === 'repelled' && garrisonPower >= SIEGE.armyShare * enemyPower) {
       state.threat = Math.min(threatCap(state), state.threat + 1);
     }
   }
-  const battle = { id: `${state.id}-${n}`, n, tick: state.tick, loot, reward, wounded: toHospital, threat: { before, after: state.threat }, record };
+  // Здания после боя восстанавливаются сразу [пример]; стены и ворота пока тоже [задано заново].
+  const battle = { id: `${state.id}-${n}`, n, tick: state.tick, loot, reward, wounded: woundedNow, threat: { before, after: state.threat }, record };
   state.battles.push(battle);
   if (state.battles.length > BATTLES_KEEP) state.battles.splice(0, state.battles.length - BATTLES_KEEP);
   log(state, events, 'battle', `Осада: ${RESULT_NAMES[record.result].toLowerCase()}`, { battleId: battle.id, result: record.result });
@@ -487,29 +525,38 @@ const ORDERS = {
     const unit = order.unit || 'spearman';
     const def = UNITS[unit];
     if (!def) return 'Нет такого рода войск';
-    const barracks = built(state, 'barracks').length;
-    if (barracks === 0) return 'Нужны казармы';
-    const count = Math.max(1, Math.min(order.count | 0 || 1, TRAIN_QUEUE_PER_BARRACKS * barracks - state.training.length));
-    if (state.training.length >= TRAIN_QUEUE_PER_BARRACKS * barracks) return 'Очередь найма полна';
+    const barracks = built(state, 'barracks');
+    if (barracks.length === 0) return 'Нужны казармы';
+    if (def.needs) {
+      if (keepLevel(state) < def.needs.keep) return `${def.name}: нужен замок ${def.needs.keep}-го уровня`;
+      if (!barracks.some((b) => b.level >= def.needs.barracks)) return `${def.name}: нужны казармы ${def.needs.barracks}-го уровня`;
+    }
+    const room = TRAIN_QUEUE_PER_BARRACKS * barracks.length - state.training.length;
+    if (room <= 0) return 'Очередь найма полна';
+    const count = Math.max(1, Math.min(order.count | 0 || 1, room));
     const total = {};
     for (const [r, n] of Object.entries(def.cost)) total[r] = n * count;
     if (!canPay(state, total)) return 'Не хватает ресурсов';
     pay(state, total);
     for (let i = 0; i < count; i++) state.training.push({ unit, endTick: null });
-    if (state.training[0].endTick === null) state.training[0].endTick = state.tick + trainTicks(state, unit);
-    log(state, events, 'train_queued', `Наём: ${def.name.toLowerCase()}ов ${count}`);
+    if (state.training[0].endTick === null) state.training[0].endTick = state.tick + trainTicks(state, state.training[0].unit);
+    log(state, events, 'train_queued', `Наём: ${def.plural} ${count}`);
     return null;
   },
 
-  // Вылечить раненых сразу, за хлеб [пример].
+  // Вылечить раненых сразу, за хлеб: 40% их ценности [пример].
   heal(state, _order, events) {
-    if (state.wounded === 0) return 'Раненых нет';
-    const bread = Math.ceil((state.wounded * unitValue('spearman') * HOSPITAL.instantShare) / VALUE.bread);
+    const n = totalWounded(state);
+    if (n === 0) return 'Раненых нет';
+    const value = Object.entries(state.wounded).reduce((s, [t, k]) => s + k * unitValue(t), 0);
+    const bread = Math.ceil((value * HOSPITAL.instantShare) / VALUE.bread);
     if (!canPay(state, { bread })) return `Нужно хлеба: ${bread}`;
     pay(state, { bread });
-    state.army.spearman += state.wounded;
-    log(state, events, 'healed', `Вылечено раненых: ${state.wounded}, хлеба ${bread}`);
-    state.wounded = 0;
+    for (const t of UNIT_TYPES) {
+      state.army[t] += state.wounded[t];
+      state.wounded[t] = 0;
+    }
+    log(state, events, 'healed', `Вылечено раненых: ${n}, хлеба ${bread}`);
     return null;
   },
 
@@ -562,6 +609,8 @@ function hourly(state) {
 }
 
 /** Готовый к показу вид замка. secondsPerTick переводит шаги в секунды настоящего времени. */
+const count = (o) => Object.values(o || {}).reduce((a, b) => a + b, 0);
+
 export function castleView(state, secondsPerTick = TICK_SECONDS) {
   const secs = (tick) => (tick == null ? null : Math.max(0, Math.round((tick - state.tick) * secondsPerTick)));
   const realMinutes = (m) => Math.round(((m * 60) / TICK_SECONDS) * secondsPerTick / 60 * 10) / 10;
@@ -643,18 +692,27 @@ export function castleView(state, secondsPerTick = TICK_SECONDS) {
     queueMax: queueLimit(state),
     army: {
       soldiers: soldiers(state),
+      byType: { ...state.army },
       power: armyPower(state),
       hungry: state.hungry.army,
       training: state.training.length,
       trainSecondsLeft: secs(state.training[0]?.endTick),
       trainMax: TRAIN_QUEUE_PER_BARRACKS * built(state, 'barracks').length,
-      wounded: state.wounded,
+      wounded: totalWounded(state),
+      woundedByType: { ...state.wounded },
       hospitalPlaces: hospitalPlaces(state),
-      unit: { ...UNITS.spearman, type: 'spearman', minutes: realMinutes(UNITS.spearman.minutes) },
+      units: UNIT_TYPES.map((t) => {
+        const u = UNITS[t];
+        let blockedBy = null;
+        if (u.needs && keepLevel(state) < u.needs.keep) blockedBy = `нужен замок ${u.needs.keep}-го уровня`;
+        else if (u.needs && !built(state, 'barracks').some((b) => b.level >= u.needs.barracks)) blockedBy = `нужны казармы ${u.needs.barracks}-го уровня`;
+        return { type: t, name: u.name, power: u.power, cost: u.cost, minutes: realMinutes(u.minutes), breadPerHour: u.breadPerHour, blockedBy };
+      }),
     },
     raid: {
       number: state.siege.n + 1,
       attackers: siegeSize(state),
+      army: siegeArmy(state.threat),
       power: siegePower(state),
       threat: state.threat,
       threatCap: threatCap(state),
@@ -667,9 +725,11 @@ export function castleView(state, secondsPerTick = TICK_SECONDS) {
       secondsAgo: Math.round((state.tick - b.tick) * secondsPerTick),
       result: b.record.result,
       resultName: RESULT_NAMES[b.record.result],
-      attackers: b.record.input.attackers,
-      defenders: b.record.input.defenders,
-      survivors: b.record.survivors,
+      side: b.record.input.side,
+      attackers: count(b.record.input.attackers),
+      defenders: count(b.record.input.defenders),
+      survivors: { attackers: count(b.record.survivors.attackers), defenders: count(b.record.survivors.defenders) },
+      breached: b.record.breached,
       loot: b.loot,
       reward: b.reward,
       wounded: b.wounded,
@@ -686,4 +746,12 @@ export function recheckBattle(state, battleId) {
   if (!b) return null;
   const again = simulateBattle(b.record.input);
   return { stored: b.record.fingerprint, recomputed: again.fingerprint, same: again.fingerprint === b.record.fingerprint };
+}
+
+/** Повтор боя: тот же бой, пересчитанный заново, с расстановкой и действиями по шагам. */
+export function battleReplay(state, battleId) {
+  const b = state.battles.find((x) => x.id === battleId);
+  if (!b) return null;
+  const again = simulateBattle(b.record.input, { replay: true });
+  return { id: b.id, result: again.result, fingerprint: again.fingerprint, land: b.record.input.land, ...again.replay };
 }

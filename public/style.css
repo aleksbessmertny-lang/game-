@@ -98,3 +98,4 @@ input {
 .pb.ghost { opacity: .5; border-style: dashed; }
 .pb.busy { box-shadow: 0 0 0 2px var(--accent) inset; }
 .list .row { gap: 10px; }
+.replay { width: 100%; max-width: 480px; aspect-ratio: 1; border-radius: 10px; display: block; margin: 8px 0; }

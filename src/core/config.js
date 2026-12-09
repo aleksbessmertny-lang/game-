@@ -1,3 +1,5 @@
+import { UNITS } from './units.js';
+
 // Числа основы. Источник — описания баланса игры-примера (19.11.2026):
 // «краткий обзор» и «Баланс: анализ и модель». Кода примера нет, поэтому
 // опорные числа восстановлены обратным счётом и сверены с таблицами описаний.
@@ -146,14 +148,9 @@ export const BUILDERS = { start: 1, max: 4, queuePerBuilder: 2 }; // [приме
 export const FIELD = { size: 88, landStart: 44 }; // [пример]
 
 // ---------- войско ----------
-// Пока один род войск — копейщик; остальные придут с боем по планировке.
-export const UNITS = {
-  spearman: {
-    name: 'Копейщик', power: 10, cost: { wood: 12, gold: 14 }, minutes: 3, breadPerHour: 7.2, // [пример]
-  },
-};
+// Роды войск и их числа — в units.js.
+export { UNITS };
 export const TRAIN_QUEUE_PER_BARRACKS = 10; // [пример]
-export const HUNGRY_PENALTY = 0.25;         // [пример]
 export const HOSPITAL = {
   woundedShare: 0.6,         // [пример] доля павших, попадающих в лазарет
   placesPerLevel: 10,        // [задано заново]
@@ -168,6 +165,10 @@ export const SIEGE = {
   warnMinutes: 30,      // [задано заново] предупреждение заранее
   threatPerKeep: 4,     // [пример] потолок угрозы на уровень замка
   powerPerThreat: 43,   // [выведено] сила врага на единицу угрозы (из «около 670 на потолке 6-го уровня»)
+  // Состав осады по угрозе [задано заново]: доли мощи по родам войск; рыцари с 3-й угрозы, тараны с 4-й.
+  mix: { spearman: 0.5, archer: 0.3, knight: 0.2 },
+  knightsFromThreat: 3,
+  ramEveryThreat: 4,
   armyShare: 0.65,      // [пример] гарнизон не слабее этой доли силы врага, чтобы угроза росла
   rewardShare: 0.15,    // [пример] награда — доля ценности разбитого войска
   sackLoss: 0.3,        // [пример] доля незащищённого, теряемая при падении замка
@@ -178,7 +179,7 @@ export const PRICE_PER_POWER = 1.6;
 // ---------- старт ----------
 export const START = {
   storage: { gold: 120, wood: 340, stone: 150, grain: 0, flour: 0, bread: 250, silver: 0 }, // хлеб 250 [пример], прочее [задано заново]
-  soldiers: 0,
+  army: { spearman: 0, archer: 0, knight: 0, ram: 0 },
   threat: 1,
 };
 

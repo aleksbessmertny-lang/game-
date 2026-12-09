@@ -98,11 +98,11 @@ function render() {
     <div class="row spread"><h1>${esc(c.name)} · ур. ${c.keep.level}</h1><button class="link" id="logout">выйти</button></div>
     <div class="res">${RES_ORDER.map((r) => `<div class="${r !== 'silver' && c.storage[r] >= c.storageCap ? 'full' : ''}"><b>${fmt(c.storage[r])}</b><span>${c.resourceNames[r]}</span><small class="${c.perHour[r] < 0 ? 'neg' : ''}">${c.perHour[r] > 0 ? '+' : ''}${fmt(c.perHour[r])}/ч</small></div>`).join('')}</div>
     <p class="small muted">Склад: по ${fmt(c.storageCap)} каждого, укрыто ${fmt(c.protected)}. Жителей ${p.residents}, без дела ${p.idle}, домов ${p.houses} из ${p.housesMax}${p.hungry ? ' · <b class="bad">жителям не хватает хлеба</b>' : ''}.
-      Воинов ${c.army.soldiers}${c.army.training ? ` (+${c.army.training} в найме)` : ''}${c.army.wounded ? `, раненых ${c.army.wounded}` : ''}${c.army.hungry ? ' · <b class="bad">войско голодает</b>' : ''}.</p>
+      Войско: ${armyText(c.army.byType)}, мощь ${c.army.power}${c.army.training ? ` (+${c.army.training} в найме)` : ''}${c.army.wounded ? `, раненых ${c.army.wounded}` : ''}${c.army.hungry ? ' · <b class="bad">войско голодает</b>' : ''}.</p>
 
     <div class="card raid ${raid.warned ? 'alarm' : ''}">
       ${raid.warned
-        ? `<b>⚔️ Осада через <span data-left="${raid.secondsLeft}">${left(raid.secondsLeft)}</span></b><div class="small">Идут ${raid.attackers} воинов, сила ${raid.power}. Ваше войско: сила ${c.army.power}.</div>`
+        ? `<b>⚔️ Осада через <span data-left="${raid.secondsLeft}">${left(raid.secondsLeft)}</span></b><div class="small">Идут: ${armyText(raid.army)} (мощь ${raid.power}). Ваше войско: мощь ${c.army.power}. Стена, ворота и башни помогут.</div>`
         : `<div class="row spread"><span class="small muted">Осада через <span data-left="${raid.secondsLeft}">${left(raid.secondsLeft)}</span>: угроза ${raid.threat} из ${raid.threatCap}, сила ${raid.power}</span><button id="call-raid" class="small">Пробная осада</button></div>`}
     </div>
 
@@ -175,9 +175,9 @@ function showBuilding(id) {
   if (b.workers) extra.push(`<p>Работников ${b.workers.busy} из ${b.workers.places}${b.ready ? `, выработка ${fmt(b.ready.perHour)} в час` : ''}.</p>`);
   if (b.ready) extra.push(`<p>Накоплено: ${fmt(b.ready.amount)} из ${fmt(b.ready.cap)} (${castle.resourceNames[b.ready.res].toLowerCase()}).</p>`);
   if (b.type === 'barracks' && !b.building) {
-    const u = a.unit;
-    extra.push(`<p class="small muted">${u.name}: ${costText(u.cost)}; ${mins(u.minutes)}; ест ${fmt(u.breadPerHour)} хлеба в час. В найме ${a.training} из ${a.trainMax}.</p>
-      <div class="row"><button data-train="1" style="flex:1">Нанять 1</button><button data-train="5" style="flex:1">Нанять 5</button></div>`);
+    extra.push(`<p class="small muted">В найме ${a.training} из ${a.trainMax}${a.training ? `, следующий через <span data-left="${a.trainSecondsLeft}">${left(a.trainSecondsLeft)}</span>` : ''}.</p>
+      <div class="list">${a.units.map((u) => `<div class="row spread"><span>${esc(u.name)} <span class="small muted">мощь ${u.power} · ${costText(u.cost)} · ${mins(u.minutes)} · ест ${fmt(u.breadPerHour)}/ч${u.blockedBy ? ` · ${esc(u.blockedBy)}` : ''}</span></span>
+        <span class="row"><button data-train="${u.type}" data-n="1" ${u.blockedBy ? 'disabled' : ''}>+1</button><button data-train="${u.type}" data-n="5" ${u.blockedBy ? 'disabled' : ''}>+5</button></span></div>`).join('')}</div>`);
   }
   if (b.type === 'hospital' && !b.building) {
     extra.push(`<p>Раненых ${a.wounded} из ${a.hospitalPlaces} мест. Они встают сами, со временем.</p>${a.wounded ? '<button id="heal">Вылечить сразу, за хлеб</button>' : ''}`);
@@ -199,7 +199,7 @@ function showBuilding(id) {
   document.getElementById('upgrade')?.addEventListener('click', () => order({ type: 'upgrade', buildingId: b.id }));
   document.getElementById('heal')?.addEventListener('click', () => order({ type: 'heal' }));
   document.getElementById('demolish')?.addEventListener('click', () => { closeSheet(); order({ type: 'demolish', buildingId: b.id }); });
-  $sheet.querySelectorAll('[data-train]').forEach((el) => (el.onclick = () => order({ type: 'train', unit: 'spearman', count: Number(el.dataset.train) })));
+  $sheet.querySelectorAll('[data-train]').forEach((el) => (el.onclick = () => order({ type: 'train', unit: el.dataset.train, count: Number(el.dataset.n) })));
 }
 
 const busy = (id) => castle.queue.some((q) => q.buildingId === id);
@@ -230,32 +230,90 @@ function closeSheet() {
   $sheet.classList.add('hidden');
 }
 
-const PHASE = { siege: 'у стены', melee: 'в проломе' };
+const SIDE_NAMES = { north: 'с севера', east: 'с востока', south: 'с юга', west: 'с запада' };
+const UNIT_NAMES = { spearman: 'копейщики', archer: 'лучники', knight: 'рыцари', ram: 'тараны' };
+const armyText = (o) => Object.entries(o || {}).filter(([, n]) => n > 0).map(([t, n]) => `${UNIT_NAMES[t]} ${n}`).join(', ') || 'никого';
+let replayTimer = null;
 
 async function showBattle(id) {
   const b = await api.battle(id);
   if (!b) return;
   const r = b.record;
-  const target = r.target === 'gate' ? 'ворота' : 'слабое место стены';
   const loot = Object.entries(b.loot || {}).map(([k, n]) => `${castle.resourceNames[k].toLowerCase()} ${n}`).join(', ');
   openBuilding = null;
   $sheet.innerHTML = `<div class="inner">
     <div class="row spread"><h1>Осада ${b.n + 1}</h1><button class="link" id="close">закрыть</button></div>
-    <p>Пришло ${r.input.attackers}, защищали ${r.input.defenders}${r.input.hungry ? ' (голодные)' : ''}. Стена ${r.input.wallLevel}, ворота ${r.input.gateLevel}. Враг бил в ${target}.</p>
-    <div class="card list">${r.rounds.map((x) => `<div class="round">${PHASE[x.phase]} ${x.round}: ${x.phase === 'siege'
-      ? `сражено врагов ${x.killed}, наших снято ${x.shot}, удар ${x.hit}, прочность ${x.targetHp}`
-      : `потери: наши ${x.defLoss}, враги ${x.atkLoss}`} · осталось ${x.atk} против ${x.def}</div>`).join('')}</div>
-    <p><b>${r.result === 'sacked' ? 'Враг прорвался' : r.result === 'held' ? 'Отбили после пролома' : r.result === 'repelled' ? 'Отбили у стены' : 'Враг отступил'}</b>${loot ? `. Унесено: ${loot}` : ''}${b.reward ? `. Награда: ${b.reward} золота` : ''}${b.wounded ? `. В лазарет: ${b.wounded}` : ''}. Угроза ${b.threat.before} → ${b.threat.after}.</p>
+    <p>Враг пришёл ${SIDE_NAMES[r.input.side] || ''}: ${armyText(r.input.attackers)}. Защищали: ${armyText(r.input.defenders)}${r.input.hungry ? ' (голодные)' : ''}.</p>
+    <canvas id="replay" class="replay"></canvas>
+    <div class="row"><button id="play">▶ Смотреть бой</button><span id="replay-step" class="small muted"></span></div>
+    <p><b>${esc(RESULT_NAMES_RU[r.result] || r.result)}</b>${r.breached ? ', стена была проломлена' : ''}${loot ? `. Унесено: ${loot}` : ''}${b.reward ? `. Награда: ${b.reward} золота` : ''}.
+      Пали: ${armyText(r.fallen)}${Object.values(b.wounded || {}).some(Boolean) ? `, из них в лазарет: ${armyText(b.wounded)}` : ''}. Угроза ${b.threat.before} → ${b.threat.after}.</p>
     <p class="small muted">Отпечаток записи: ${r.fingerprint}</p>
     <button id="recheck">Пересчитать бой заново</button> <span id="recheck-out" class="small"></span>
   </div>`;
   $sheet.classList.remove('hidden');
-  document.getElementById('close').onclick = closeSheet;
+  document.getElementById('close').onclick = () => { clearInterval(replayTimer); closeSheet(); };
   document.getElementById('recheck').onclick = async () => {
     const x = await api.recheck(id);
-    document.getElementById('recheck-out').textContent = x.same
-      ? `✓ та же запись (${x.recomputed})` : `✗ запись другая: ${x.recomputed}`;
+    document.getElementById('recheck-out').textContent = x.same ? `✓ та же запись (${x.recomputed})` : `✗ запись другая: ${x.recomputed}`;
   };
+  const rep = await api.replay(id);
+  drawReplay(rep, 0);
+  document.getElementById('play').onclick = () => playReplay(rep);
+}
+
+const RESULT_NAMES_RU = { repelled: 'Отбили, стена цела', held: 'Отбили после пролома', sacked: 'Главный замок пал', withdrew: 'Враг отступил' };
+const STRUCT_COLORS = { keep: '#d9a441', wall: '#9a948a', gate: '#a0703f', tower: '#c9c1b2' };
+const UNIT_COLORS = { a: '#e05a45', d: '#6fb0e8' };
+
+function replayState(rep, upto) {
+  const units = new Map(rep.units.map((u) => [u.id, { ...u }]));
+  const structs = new Map(rep.structures.map((s) => [s.ref, { ...s }]));
+  for (const e of rep.events) {
+    if (e[1] > upto) break;
+    if (e[0] === 'move') { const u = units.get(e[2]); u.x = e[3]; u.y = e[4]; }
+    else if (e[0] === 'hit') {
+      if (typeof e[3] === 'string') structs.get(e[3]).hp = e[4];
+      else units.get(e[3]).hp = e[4];
+    }
+  }
+  return { units, structs };
+}
+
+function drawReplay(rep, step) {
+  const cv = document.getElementById('replay');
+  if (!cv) return;
+  const px = Math.min(cv.clientWidth, 480);
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = px * dpr; cv.height = px * dpr;
+  const g = cv.getContext('2d');
+  g.scale(dpr, dpr);
+  const c = px / rep.land;
+  g.fillStyle = '#2c3a22'; g.fillRect(0, 0, px, px);
+  const { units, structs } = replayState(rep, step);
+  for (const s of structs.values()) {
+    g.fillStyle = s.hp <= 0 ? '#3a2a1a' : STRUCT_COLORS[s.type] || '#6b5a45';
+    g.fillRect(s.x * c, s.y * c, s.size * c - 0.5, s.size * c - 0.5);
+  }
+  for (const u of units.values()) {
+    if (u.hp <= 0) continue;
+    g.fillStyle = UNIT_COLORS[u.team];
+    const r = u.type === 'knight' || u.type === 'ram' ? c * 0.55 : c * 0.4;
+    g.beginPath(); g.arc((u.x + 0.5) * c, (u.y + 0.5) * c, r, 0, Math.PI * 2); g.fill();
+  }
+  const out = document.getElementById('replay-step');
+  if (out) out.textContent = ` ${Math.round(step * rep.stepSeconds)} с боя`;
+}
+
+function playReplay(rep) {
+  clearInterval(replayTimer);
+  const last = rep.events.length ? rep.events[rep.events.length - 1][1] : 0;
+  let step = 0;
+  replayTimer = setInterval(() => {
+    step += 2;
+    drawReplay(rep, step);
+    if (step >= last) clearInterval(replayTimer);
+  }, 50);
 }
 
 // ---------- приказы и события ----------

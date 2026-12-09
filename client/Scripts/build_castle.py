@@ -7,8 +7,10 @@ import unreal
 MAP = "/Game/Maps/Castle"
 MAT_DIR = "/Game/Materials"
 EXPOSURE = 0.7        # чем больше число, тем темнее кадр
-CELL = 400.0          # сторона клетки, см (4 м)
-GRID_W, GRID_H = 6, 6
+CELL = 200.0          # сторона клетки, см (2 м); обычное здание занимает 2×2 клетки
+GRID_W, GRID_H = 88, 88
+LAND = 44             # своя земля игрока: 44×44 клетки посреди поля
+LAND_HALF = LAND * CELL / 2
 
 START_BUILDINGS = [
     ("farm", 0, 0), ("mill", 1, 0), ("bakery", 2, 0),
@@ -178,13 +180,12 @@ MATS["yard_photo"] = ground_material("M_Yard", "brown_mud_02", 7.0, (0.9, 0.85, 
 for gi in range(-2, 3):
     for gj in range(-2, 3):
         shape("plane", (gi * 12000, gj * 12000, 0), (12000, 12000, 1), "grass_photo", "Земля/Луг", f"Луг {gi} {gj}")
-yard = GRID_W * CELL + 280
-box(0, 0, 0, yard, yard, 6, "yard_photo", "Земля", "Двор")
-# тонкие борозды между клетками: по ним читается сетка, на которой стоят постройки
-for i in range(GRID_W + 1):
-    o = -GRID_W * CELL / 2 + i * CELL
-    box(o, 0, 0, 5, GRID_W * CELL, 7.5, "tile_dark", "Земля/Клетки", f"Борозда X {i}")
-    box(0, o, 0, GRID_H * CELL, 5, 7.5, "tile_dark", "Земля/Клетки", f"Борозда Y {i}")
+# Своя земля: утоптанная трава, по краю межа. Строит на ней игрок, поэтому она пустая.
+MATS["land_photo"] = ground_material("M_Land", "grass_path_2", 22.0, (0.8, 0.85, 0.7))
+box(0, 0, 0, LAND_HALF * 2, LAND_HALF * 2, 6, "land_photo", "Земля", "Своя земля")
+for s_ in (-1, 1):
+    box(s_ * LAND_HALF, 0, 0, 24, LAND_HALF * 2 + 24, 10, "tile_dark", "Земля/Межа", f"Межа X {s_}")
+    box(0, s_ * LAND_HALF, 0, LAND_HALF * 2 + 24, 24, 10, "tile_dark", "Земля/Межа", f"Межа Y {s_}")
 
 # ---------- модели из Blender ----------
 # Модели делает Blender по скриптам из client/Models (*.py -> out/*.glb); здесь они попадают в проект.
@@ -231,21 +232,19 @@ def near_view_line(x, y, margin):
 # дорога от ворот в поле, слегка петляет
 ROAD = []
 for i in range(40):
-    x = 1500 + i * 280
+    x = LAND_HALF + 100 + i * 280
     y = 260 * math.sin(i * 0.33) * min(1.0, i / 6.0)
     ROAD.append((x, y))
     yaw = math.degrees(math.atan2(260 * 0.33 * math.cos(i * 0.33) * min(1.0, i / 6.0), 280))
     shape("cube", (x, y, 2), (300, 330, 4), "road_photo", "Окрестности/Дорога", f"Дорога {i}", (0, 0, yaw))
 
 # поля ржи за стеной
-FIELDS = [(-300, 2700, 2200, 1300, 8), (-2900, 600, 1300, 2000, -12), (2300, 2300, 1400, 1100, 20)]
+FIELDS = [(-600, 6100, 2600, 1500, 6), (-6300, 900, 1500, 2600, -8), (6200, 3600, 1600, 1300, 14)]
 for i, (fx, fy, fw, fh, yaw) in enumerate(FIELDS):
     shape("cube", (fx, fy, 12), (fw, fh, 24), "rye_photo", "Окрестности/Поля", f"Рожь {i + 1}", (0, 0, yaw))
 
 def free_spot(x, y):
-    if abs(x) < 2000 and abs(y) < 2000:
-        return False
-    if near_view_line(x, y, 1700) or math.hypot(x - VIEW[0], y - VIEW[1]) < 2200:
+    if abs(x) < LAND_HALF + 700 and abs(y) < LAND_HALF + 700:
         return False
     if any(math.hypot(x - rx, y - ry) < 420 for rx, ry in ROAD):
         return False
@@ -280,7 +279,7 @@ def plant(x, y, kinds, k=1.0):
         # деревья далеко от камеры не качаются: тогда их тени считаются один раз, а не каждый кадр
         tc.set_editor_property("world_position_offset_disable_distance", 2500)
         # тени нужны только у опушки; в глубине леса их всё равно не видно
-        if math.hypot(x, y) > 4800:
+        if math.hypot(x, y) > 7400:
             tc.set_editor_property("cast_shadow", False)
         return
     a = actors.spawn_actor_from_object(model_mesh(rnd.choice(kinds)), unreal.Vector(x, y, 0), unreal.Rotator(0, 0, rnd.uniform(0, 360)))
@@ -291,23 +290,17 @@ def plant(x, y, kinds, k=1.0):
 planted = 0
 # лес стеной позади замка и по бокам: чем дальше, тем гуще и больше елей
 for _ in range(6000):
-    if planted >= 270:
+    if planted >= 300:
         break
-    r = rnd.uniform(3000, 6800); a = rnd.uniform(0, 2 * math.pi)
+    r = rnd.uniform(5200, 9500); a = rnd.uniform(0, 2 * math.pi)
     x, y = r * math.cos(a), r * math.sin(a)
-    dense = min(1.0, (r - 3000) / 2500)
-    if x > 1200 and r < 6000:
+    dense = min(1.0, (r - 5200) / 2500)
+    if x > 3000 and r < 8500:
         dense *= 0.25                       # со стороны ворот открытое поле
     if rnd.random() > 0.15 + 0.85 * dense or not free_spot(x, y):
         continue
     plant(x, y, TREES[:3] if rnd.random() < 0.35 + 0.5 * dense else TREES[3:4], 1.0 + 0.4 * dense)
     planted += 1
-# несколько рощиц у самой стены
-for gx, gy in ((-2300, -2100), (-2500, 2400), (900, -2700), (1900, 3300)):
-    for _ in range(7):
-        x, y = gx + rnd.uniform(-350, 350), gy + rnd.uniform(-350, 350)
-        if free_spot(x, y):
-            plant(x, y, TREES[3:], 0.9); planted += 1
 unreal.log(f"KP_TREES {planted}")
 
 # ---------- трава и цветы ----------
@@ -348,26 +341,11 @@ GRASS_DIR = "/Game/PN_GrassLibrary/Meshes/grassMesh"
 FLOWER_DIR = "/Game/PN_MeadowFlowers/Meshes/flowerMesh"
 meadow("Трава", pack_meshes(GRASS_DIR, ["lowGrass_04_01_SM", "lowGrass_09_01_SM", "lowGrass_08_01_SM", "lowGrass_10_02_SM",
                                          "grass_09_03_mesh", "grass_09_09_mesh", "lowGrass_07_03_SM", "lowGrass_03_02_SM"]),
-       26000, 1520, 6000, 1.9, 3.3, 3, 0.55)
+       30000, LAND_HALF + 30, 9000, 2.0, 3.4, 3, 0.55)
 meadow("Высокая трава", pack_meshes(GRASS_DIR, ["grass_12_11_mesh", "grass_12_12_mesh", "lowGrass_10_01_SM", "grass_05_04_mesh"]),
-       3500, 1520, 5500, 1.4, 2.4, 4, 0.9)
+       3500, LAND_HALF + 30, 8000, 1.4, 2.4, 4, 0.9)
 meadow("Цветы", pack_meshes(FLOWER_DIR, ["flower_17_01", "flower_12_01", "flower_10_02", "flower_17_02", "flower_02_02", "flower_07_02"]),
-       3500, 1520, 4500, 1.6, 2.6, 5, 0.95)
-# двор: трава полосами под стенами (там не ходят) и редкими кустиками по свободной части
-YARD_GRASS = pack_meshes(GRASS_DIR, ["lowGrass_04_01_SM", "lowGrass_09_01_SM", "lowGrass_08_01_SM", "grass_09_09_mesh"])
-STRIPS = [(-1235, 0, 150, 2500), (0, 1235, 2500, 150), (0, -1235, 2500, 150), (1235, 760, 150, 960), (1235, -760, 150, 960)]
-for i, (sx, sy, sw, sh) in enumerate(STRIPS):
-    meadow(f"Трава под стеной {i + 1}", YARD_GRASS, int(sw * sh / 10000 * 9), 0, 0, 0.8, 1.6, 40 + i, 0, rect=(sx, sy, sw, sh, 0))
-meadow("Трава во дворе", YARD_GRASS, 260, 0, 0, 0.6, 1.1, 50, 0, rect=(400, 400, 1500, 1500, 0))
-
-# предметы во дворе (модели client/Models/props.py). Стоят на свободных клетках стартового замка;
-# когда игрок сможет строить на любой клетке, их надо будет убирать с занятой.
-for name, px, py, yaw in (("well", 150, 150, 20), ("cart", 820, -620, 35), ("woodshed", -1080, 520, 90), ("trough", 380, 1010, 0)):
-    mesh = model_mesh(name)
-    if mesh:
-        pa = actors.spawn_actor_from_object(mesh, unreal.Vector(px, py, 6), unreal.Rotator(0, 0, yaw))
-        pa.set_actor_label(name); pa.set_folder_path("Двор")
-
+       3500, LAND_HALF + 30, 7500, 1.6, 2.6, 5, 0.95)
 # поля: густая высокая трава поверх пашни
 CROP = pack_meshes(GRASS_DIR, ["grass_12_11_mesh", "grass_12_12_mesh", "lowGrass_10_01_SM"])
 for i, (fx, fy, fw, fh, yaw) in enumerate(FIELDS):
@@ -413,8 +391,8 @@ ppv.set_editor_property("settings", pps)
 
 # ---------- точка обзора ----------
 # Камера стоит снаружи, со стороны ворот, сверху под углом — так, как игрок будет смотреть на замок.
-view_loc = unreal.Vector(2500, -1350, 1850)
-view_rot = unreal.Rotator(0, -34, 152)   # (roll, pitch, yaw)
+view_loc = unreal.Vector(2600, -1100, 2100)
+view_rot = unreal.Rotator(0, -40, 152)   # (roll, pitch, yaw)
 ps = actors.spawn_actor_from_class(unreal.PlayerStart, view_loc, view_rot)
 ps.set_actor_label("Точка входа")
 cam = actors.spawn_actor_from_class(unreal.CameraActor, view_loc, view_rot)
@@ -428,7 +406,7 @@ CAMERA = cam  # нужна сценарию headless.py для снимка
 # Вторая, временная камера — крупный план построек для проверки моделей; headless.py убирает её после снимка.
 CLOSE_CAMERA = None
 if os.environ.get("KP_BUILD_SCENE") == "1":
-    CLOSE_CAMERA = actors.spawn_actor_from_class(unreal.CameraActor, unreal.Vector(350, -1250, 620), unreal.Rotator(0, -27, 146))
+    CLOSE_CAMERA = actors.spawn_actor_from_class(unreal.CameraActor, unreal.Vector(7600, -3900, 6800), unreal.Rotator(0, -40, 152))
     CLOSE_CAMERA.set_actor_label("Камера крупного плана (временная)")
 if levels.save_current_level():
     unreal.log("KP_BUILD_OK: сцена замка собрана и сохранена в " + MAP)

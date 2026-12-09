@@ -29,6 +29,7 @@
 #include "InputCoreTypes.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SWrapBox.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
 
@@ -63,20 +64,12 @@ AKPCastleActor::AKPCastleActor()
 
 void AKPCastleActor::UseStartLayout()
 {
-	// То же, что START.buildings на сервере (src/core/config.js); нужно только для вида в редакторе.
+	// Как на сервере в начале игры: на своей земле стоит только главный замок. Нужно для вида в редакторе.
 	Buildings.Reset();
-	const TCHAR* Types[] = { TEXT("farm"), TEXT("mill"), TEXT("bakery"), TEXT("warehouse"), TEXT("house"), TEXT("barracks") };
-	for (int32 i = 0; i < 6; ++i)
-	{
-		FKPBuilding B;
-		B.Id = FString::Printf(TEXT("b%d"), i + 1);
-		B.Type = Types[i];
-		B.X = i % 3;
-		B.Y = i / 3;
-		Buildings.Add(B);
-	}
-	FKPBuilding Wall; Wall.Id = TEXT("b7"); Wall.Type = TEXT("wall"); Buildings.Add(Wall);
-	FKPBuilding Gate; Gate.Id = TEXT("b8"); Gate.Type = TEXT("gate"); Buildings.Add(Gate);
+	FKPBuilding Keep;
+	Keep.Id = TEXT("b1"); Keep.Type = TEXT("keep"); Keep.Name = TEXT("Главный замок");
+	Keep.X = 42; Keep.Y = 42; Keep.Size = 4;
+	Buildings.Add(Keep);
 }
 
 void AKPCastleActor::OnConstruction(const FTransform& Transform)
@@ -99,6 +92,20 @@ FVector AKPCastleActor::CellCenter(int32 X, int32 Y) const
 	const float OX = -GridHeight * CellSize / 2 + CellSize / 2;
 	const float OY = -GridWidth * CellSize / 2 + CellSize / 2;
 	return FVector(OX + Y * CellSize, OY + X * CellSize, 0.f);
+}
+
+FVector AKPCastleActor::BuildingCenter(const FKPBuilding& B) const
+{
+	// x, y у здания — левая верхняя клетка; здание занимает Size×Size клеток
+	const float Shift = (B.Size - 1) * CellSize / 2;
+	return CellCenter(B.X, B.Y) + FVector(Shift, Shift, 0.f);
+}
+
+FString AKPCastleActor::TimeText(double Minutes) const
+{
+	const int32 Sec = FMath::RoundToInt32(Minutes * 60.0);
+	if (Sec < 60) { return FString::Printf(TEXT("%d с"), Sec); }
+	return FString::Printf(TEXT("%d мин"), FMath::RoundToInt32(Minutes));
 }
 
 UStaticMeshComponent* AKPCastleActor::Part(UStaticMesh* Mesh, const FVector& BottomCenter, const FVector& Size, const TCHAR* Material)
@@ -308,17 +315,25 @@ void AKPCastleActor::SelectionFrame(float X, float Y, float Half)
 void AKPCastleActor::BuildOne(const FKPBuilding& B)
 {
 	PartOwnerId = B.Id;
-	const FVector C = CellCenter(B.X, B.Y);
+	const FVector C = BuildingCenter(B);
 	const float X = C.X, Y = C.Y;
 	const float K = LevelScale(B.Level);
+	const float HalfB = B.Size * CellSize / 2;
 	float Top = 200;
 
 	// Сначала пробуем модель из Blender (client/Models); с уровнем она подрастает.
 	// Если модели в проекте нет, ниже строится запасной вид из простых фигур.
+	// Модели рассчитаны на участок 4×4 м (2×2 клетки); здание крупнее растягивается под свой участок.
 	const bool bHouse = B.Type == TEXT("house");
-	const float MS = 1.f + 0.07f * FMath::Clamp(B.Level - 1, 0, 9);
+	const float MS = (1.f + 0.07f * FMath::Clamp(B.Level - 1, 0, 9)) * (B.Size / 2.f);
 	if (Model(bHouse ? TEXT("izba") : *B.Type, X - (bHouse ? 50.f : 0.f), Y, 6, FVector(MS)))
 	{
+		Top = 400 * MS;
+	}
+	else if (!bHouse && B.Type != TEXT("farm") && B.Type != TEXT("mill") && B.Type != TEXT("bakery") && B.Type != TEXT("warehouse")
+		&& B.Type != TEXT("barracks") && Model(TEXT("izba"), X - 50.f * MS, Y, 6, FVector(MS)))
+	{
+		// для этого здания своей модели ещё нет: временно стоит изба
 		Top = 400 * MS;
 	}
 	else if (B.Type == TEXT("farm"))
@@ -387,14 +402,14 @@ void AKPCastleActor::BuildOne(const FKPBuilding& B)
 		Top = LogWalls(X, Y, 6, 240, 240, 180 * K);
 	}
 
-	LevelPips(X, Y, B.Level);
+	LevelPips(X + HalfB - CellSize / 2, Y, B.Level);
 	if (B.bUpgrading)
 	{
-		Scaffold(X, Y, CellSize / 2 - 14, Top + 60);
+		Scaffold(X, Y, HalfB - 14, Top + 60);
 	}
 	if (B.Id == SelectedId)
 	{
-		SelectionFrame(X, Y, CellSize / 2 - 10);
+		SelectionFrame(X, Y, HalfB - 8);
 	}
 	PartOwnerId.Reset();
 }
@@ -571,30 +586,75 @@ void AKPCastleActor::Rebuild()
 	}
 	PartOwners.Reset();
 
-	int32 WallLevel = 1, GateLevel = 1;
-	bool bWallUp = false, bGateUp = false;
 	for (const FKPBuilding& B : Buildings)
 	{
-		if (B.Type == TEXT("wall")) { WallLevel = B.Level; bWallUp = B.bUpgrading; }
-		else if (B.Type == TEXT("gate")) { GateLevel = B.Level; bGateUp = B.bUpgrading; }
-		else if (B.Level > 0 && B.X >= 0 && B.Y >= 0) { BuildOne(B); }
-		else if (B.X >= 0 && B.Y >= 0)
+		if (B.X < 0 || B.Y < 0 || B.Type == TEXT("wall") || B.Type == TEXT("gate")) { continue; }
+		if (B.bBuilding || B.Level <= 0)
 		{
-			// только что заложена: пока видны лишь леса на клетке
+			// ещё строится: настил и леса на всём участке
 			PartOwnerId = B.Id;
-			const FVector C = CellCenter(B.X, B.Y);
-			Box(C.X, C.Y, 6, 300, 300, 14, TEXT("plank_b"));
-			Scaffold(C.X, C.Y, 150, 260);
-			if (B.Id == SelectedId) { SelectionFrame(C.X, C.Y, 190); }
+			const FVector C = BuildingCenter(B);
+			const float H = B.Size * CellSize / 2;
+			Box(C.X, C.Y, 6, H * 2 - 40, H * 2 - 40, 14, TEXT("plank_b"));
+			Scaffold(C.X, C.Y, H - 20, 180 + 50 * B.Size);
+			if (B.Id == SelectedId) { SelectionFrame(C.X, C.Y, H - 8); }
 			PartOwnerId.Reset();
 		}
+		else
+		{
+			BuildOne(B);
+		}
 	}
+	BuildWallCells();
 	if (SelCellX >= 0 && SelCellY >= 0)
 	{
 		const FVector C = CellCenter(SelCellX, SelCellY);
-		SelectionFrame(C.X, C.Y, 190);
+		Box(C.X, C.Y, 6, CellSize - 30, CellSize - 30, 6, TEXT("gold"));
+		SelectionFrame(C.X + CellSize / 2, C.Y + CellSize / 2, CellSize - 6);
 	}
-	BuildWalls(WallLevel, GateLevel, bWallUp, bGateUp);
+}
+
+void AKPCastleActor::BuildWallCells()
+{
+	// Стену и ворота игрок ставит по клетке. Участок тянется вдоль соседних клеток стены,
+	// на углах и концах встаёт башенка. Наружу смотрит та сторона, что дальше от середины земли.
+	TMap<FIntPoint, const FKPBuilding*> Cells;
+	for (const FKPBuilding& B : Buildings)
+	{
+		if ((B.Type == TEXT("wall") || B.Type == TEXT("gate")) && B.X >= 0 && B.Y >= 0) { Cells.Add(FIntPoint(B.X, B.Y), &B); }
+	}
+	const FVector Mid = CellCenter((LandFrom + LandTo) / 2, (LandFrom + LandTo) / 2) - FVector(CellSize / 2, CellSize / 2, 0);
+	for (const TPair<FIntPoint, const FKPBuilding*>& It : Cells)
+	{
+		const FKPBuilding& B = *It.Value;
+		const FVector C = CellCenter(B.X, B.Y);
+		const bool bAlongY = Cells.Contains(FIntPoint(B.X - 1, B.Y)) || Cells.Contains(FIntPoint(B.X + 1, B.Y)); // соседи по мировой оси Y
+		const bool bAlongX = Cells.Contains(FIntPoint(B.X, B.Y - 1)) || Cells.Contains(FIntPoint(B.X, B.Y + 1)); // соседи по мировой оси X
+		PartOwnerId = B.Id;
+		const bool bGate = B.Type == TEXT("gate");
+		float Yaw = 0.f;
+		if (bAlongX && !bAlongY) { Yaw = C.Y >= Mid.Y ? 90.f : -90.f; }
+		else { Yaw = C.X >= Mid.X ? 0.f : 180.f; }
+		bool bDrawn = false;
+		if (bGate)
+		{
+			bDrawn = Model(TEXT("gate"), C.X, C.Y, 0, FVector(0.6f, 0.44f, 0.7f), Yaw);
+		}
+		else if (bAlongX != bAlongY)
+		{
+			bDrawn = Model(TEXT("wall"), C.X, C.Y, 0, FVector(0.85f, 0.5f, 0.85f), Yaw);
+		}
+		else
+		{
+			bDrawn = Model(TEXT("tower"), C.X, C.Y, 0, FVector(0.58f, 0.58f, 0.62f), 0.f);
+		}
+		if (!bDrawn)
+		{
+			Box(C.X, C.Y, 0, CellSize, CellSize, bGate ? 220 : 300, bGate ? TEXT("plank_a") : TEXT("log_a"));
+		}
+		if (B.Id == SelectedId) { SelectionFrame(C.X, C.Y, CellSize / 2 + 8); }
+	}
+	PartOwnerId.Reset();
 }
 
 // ---------------------------------------------------------------- игра
@@ -612,6 +672,7 @@ void AKPCastleActor::BeginPlay()
 		TActorIterator<ACameraActor> Cam(GetWorld());
 		if (Cam)
 		{
+			ViewCam = *Cam;
 			PC->SetViewTarget(*Cam);
 		}
 		PC->bShowMouseCursor = true;
@@ -622,6 +683,12 @@ void AKPCastleActor::BeginPlay()
 		if (InputComponent)
 		{
 			InputComponent->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &AKPCastleActor::OnClick);
+			// камера: W A S D или стрелки двигают, колёсико приближает
+			InputComponent->BindAxisKey(EKeys::W, this, &AKPCastleActor::PanForward);
+			InputComponent->BindAxisKey(EKeys::Up, this, &AKPCastleActor::PanForward);
+			InputComponent->BindAxisKey(EKeys::D, this, &AKPCastleActor::PanRight);
+			InputComponent->BindAxisKey(EKeys::Right, this, &AKPCastleActor::PanRight);
+			InputComponent->BindAxisKey(EKeys::MouseWheelAxis, this, &AKPCastleActor::ZoomAxis);
 		}
 	}
 
@@ -664,7 +731,10 @@ void AKPCastleActor::BeginPlay()
 					]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 12, 0, 0)
 					[
-						SAssignNew(BuildRow, SHorizontalBox)
+						SNew(SBox).MaxDesiredWidth(1100.f)
+						[
+							SAssignNew(BuildRow, SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(8, 8))
+						]
 					]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 12, 0, 0)
 					[
@@ -680,6 +750,20 @@ void AKPCastleActor::BeginPlay()
 							})
 							[
 								SNew(STextBlock).Text(FText::FromString(TEXT("Улучшить")))
+								.Font(FCoreStyle::GetDefaultFontStyle("Bold", 15))
+							]
+						]
+						+ SHorizontalBox::Slot().AutoWidth().Padding(12, 0, 0, 0)
+						[
+							SAssignNew(DemolishButton, SButton)
+							.ContentPadding(FMargin(18, 8))
+							.OnClicked_Lambda([Weak = TWeakObjectPtr<AKPCastleActor>(this)]()
+							{
+								if (Weak.IsValid() && !Weak->SelectedId.IsEmpty()) { Weak->SendOrder(TEXT("demolish"), Weak->SelectedId); }
+								return FReply::Handled();
+							})
+							[
+								SNew(STextBlock).Text(FText::FromString(TEXT("Снести")))
 								.Font(FCoreStyle::GetDefaultFontStyle("Bold", 15))
 							]
 						]
@@ -762,6 +846,9 @@ void AKPCastleActor::BeginPlay()
 		}), 9.f, false);
 	}
 	RefreshPanel();
+	Focus = Buildings.Num() > 0 ? BuildingCenter(Buildings[0]) : FVector::ZeroVector;
+	FParse::Value(FCommandLine::Get(), TEXT("KPZoom="), Zoom);
+	UpdateCamera();
 
 	ServerUrl = TEXT("http://127.0.0.1:8080");
 	GConfig->GetString(TEXT("KamennyPredel"), TEXT("ServerUrl"), ServerUrl, GGameIni);
@@ -784,8 +871,54 @@ void AKPCastleActor::EndPlay(const EEndPlayReason::Type Reason)
 	PanelText.Reset();
 	NoticeText.Reset();
 	BuildRow.Reset();
+	DemolishButton.Reset();
 	UpgradeButton.Reset();
 	Super::EndPlay(Reason);
+}
+
+void AKPCastleActor::PanForward(float V)
+{
+	APlayerController* PC = GetWorld()->GetFirstPlayerController();
+	if (PC && PC->IsInputKeyDown(EKeys::S)) { V -= 1.f; }
+	if (PC && PC->IsInputKeyDown(EKeys::Down)) { V -= 1.f; }
+	if (V != 0.f)
+	{
+		const float Step = FMath::Clamp(V, -1.f, 1.f) * Zoom * 0.9f * GetWorld()->GetDeltaSeconds() * 0.5f;
+		Focus += FVector(-0.883f, 0.469f, 0.f) * Step; // «вперёд» по земле при повороте камеры 152°
+		UpdateCamera();
+	}
+}
+
+void AKPCastleActor::PanRight(float V)
+{
+	APlayerController* PC = GetWorld()->GetFirstPlayerController();
+	if (PC && PC->IsInputKeyDown(EKeys::A)) { V -= 1.f; }
+	if (PC && PC->IsInputKeyDown(EKeys::Left)) { V -= 1.f; }
+	if (V != 0.f)
+	{
+		const float Step = FMath::Clamp(V, -1.f, 1.f) * Zoom * 0.9f * GetWorld()->GetDeltaSeconds() * 0.5f;
+		Focus += FVector(-0.469f, -0.883f, 0.f) * Step;
+		UpdateCamera();
+	}
+}
+
+void AKPCastleActor::ZoomAxis(float V)
+{
+	if (V != 0.f)
+	{
+		Zoom = FMath::Clamp(Zoom * (1.f - 0.12f * V), 900.f, 9000.f);
+		UpdateCamera();
+	}
+}
+
+void AKPCastleActor::UpdateCamera()
+{
+	if (!ViewCam) { return; }
+	const float Limit = (LandTo - LandFrom) * CellSize / 2 + 1500.f;
+	Focus.X = FMath::Clamp(Focus.X, -Limit, Limit);
+	Focus.Y = FMath::Clamp(Focus.Y, -Limit, Limit);
+	const FRotator Rot(-40.f, 152.f, 0.f);
+	ViewCam->SetActorLocationAndRotation(GetActorTransform().TransformPosition(Focus) - Rot.Vector() * Zoom, Rot);
 }
 
 void AKPCastleActor::SetStatus(const FString& Text)
@@ -979,7 +1112,18 @@ void AKPCastleActor::ApplyCastle(const TSharedPtr<FJsonObject>& Castle)
 			(*O)->TryGetStringField(TEXT("name"), B.Name);
 			(*O)->TryGetNumberField(TEXT("maxLevel"), MaxLevel);
 			B.MaxLevel = (int32)MaxLevel;
-			(*O)->TryGetBoolField(TEXT("fixed"), B.bFixed);
+			double Size = 1;
+			(*O)->TryGetNumberField(TEXT("size"), Size);
+			B.Size = FMath::Max(1, (int32)Size);
+			(*O)->TryGetBoolField(TEXT("building"), B.bBuilding);
+			const TSharedPtr<FJsonObject>* Workers = nullptr;
+			if ((*O)->TryGetObjectField(TEXT("workers"), Workers))
+			{
+				double Busy = 0, Places = 0;
+				(*Workers)->TryGetNumberField(TEXT("busy"), Busy);
+				(*Workers)->TryGetNumberField(TEXT("places"), Places);
+				B.InfoLine = FString::Printf(TEXT("Работников: %d из %d"), (int32)Busy, (int32)Places);
+			}
 			const TSharedPtr<FJsonObject>* Up = nullptr;
 			if ((*O)->TryGetObjectField(TEXT("nextUpgrade"), Up))
 			{
@@ -988,7 +1132,9 @@ void AKPCastleActor::ApplyCastle(const TSharedPtr<FJsonObject>& Castle)
 				(*Up)->TryGetNumberField(TEXT("minutes"), Minutes);
 				const TSharedPtr<FJsonObject>* Cost = nullptr;
 				(*Up)->TryGetObjectField(TEXT("cost"), Cost);
-				B.UpgradeLine = FString::Printf(TEXT("До уровня %d: %s, %d мин игрового времени"), (int32)To, Cost ? *CostLine(*Cost) : TEXT(""), (int32)Minutes);
+				B.UpgradeLine = FString::Printf(TEXT("До уровня %d: %s, %s"), (int32)To, Cost ? *CostLine(*Cost) : TEXT(""), *TimeText(Minutes));
+				FString Blocked;
+				if ((*Up)->TryGetStringField(TEXT("blockedBy"), Blocked) && !Blocked.IsEmpty()) { B.UpgradeLine += TEXT("\nПока нельзя: ") + Blocked; }
 			}
 			const TSharedPtr<FJsonObject>* Ready = nullptr;
 			if ((*O)->TryGetObjectField(TEXT("ready"), Ready))
@@ -998,15 +1144,29 @@ void AKPCastleActor::ApplyCastle(const TSharedPtr<FJsonObject>& Castle)
 				(*Ready)->TryGetNumberField(TEXT("amount"), Amount);
 				FString Label = Res;
 				if (ResourceNames.IsValid()) { ResourceNames->TryGetStringField(Res, Label); }
-				B.ReadyLine = FString::Printf(TEXT("Готово к сбору: %s %d"), *Label, (int32)Amount);
+				double Cap = 0, PerHour = 0;
+				(*Ready)->TryGetNumberField(TEXT("cap"), Cap);
+				(*Ready)->TryGetNumberField(TEXT("perHour"), PerHour);
+				B.ReadyLine = FString::Printf(TEXT("Готово к сбору: %s %d из %d, %+d в час"), *Label, (int32)Amount, (int32)Cap, FMath::RoundToInt32(PerHour));
 			}
-			Signature += FString::Printf(TEXT("%s:%s:%d:%d:%d:%d;"), *B.Id, *B.Type, B.Level, B.X, B.Y, B.bUpgrading ? 1 : 0);
+			Signature += FString::Printf(TEXT("%s:%s:%d:%d:%d:%d:%d:%d;"), *B.Id, *B.Type, B.Level, B.X, B.Y, B.Size, B.bUpgrading ? 1 : 0, B.bBuilding ? 1 : 0);
 			Next.Add(B);
 		}
 	}
 
-	// Что можно заложить. Если сервер прислал готовый список buildable, берём его;
-	// иначе предлагаем те виды построек, что уже стоят в замке. Цену и отказ в любом случае решает сервер.
+	// Своя земля и что можно заложить: всё это решает и присылает сервер.
+	const TSharedPtr<FJsonObject>* Field = nullptr;
+	if (Castle->TryGetObjectField(TEXT("field"), Field))
+	{
+		const TSharedPtr<FJsonObject>* Land = nullptr;
+		double From = LandFrom, To = LandTo;
+		if ((*Field)->TryGetObjectField(TEXT("land"), Land))
+		{
+			(*Land)->TryGetNumberField(TEXT("from"), From);
+			(*Land)->TryGetNumberField(TEXT("to"), To);
+			LandFrom = (int32)From; LandTo = (int32)To;
+		}
+	}
 	Buildable.Reset();
 	const TArray<TSharedPtr<FJsonValue>>* Offer = nullptr;
 	if (Castle->TryGetArrayField(TEXT("buildable"), Offer))
@@ -1014,24 +1174,26 @@ void AKPCastleActor::ApplyCastle(const TSharedPtr<FJsonObject>& Castle)
 		for (const TSharedPtr<FJsonValue>& V : *Offer)
 		{
 			const TSharedPtr<FJsonObject>* O = nullptr;
-			FString Type, Label;
-			if (V->TryGetObject(O) && (*O)->TryGetStringField(TEXT("type"), Type))
+			FKPOffer Item;
+			if (V->TryGetObject(O) && (*O)->TryGetStringField(TEXT("type"), Item.Type))
 			{
-				Label = Type;
-				(*O)->TryGetStringField(TEXT("name"), Label);
+				FString Name = Item.Type, Blocked;
+				(*O)->TryGetStringField(TEXT("name"), Name);
+				double Size = 1;
+				(*O)->TryGetNumberField(TEXT("size"), Size);
+				Item.Size = (int32)Size;
 				const TSharedPtr<FJsonObject>* Cost = nullptr;
-				if ((*O)->TryGetObjectField(TEXT("cost"), Cost)) { Label += TEXT(": ") + CostLine(*Cost); }
-				Buildable.Emplace(Type, Label);
-			}
-		}
-	}
-	else
-	{
-		for (const FKPBuilding& B : Next)
-		{
-			if (!B.bFixed && !Buildable.ContainsByPredicate([&B](const TPair<FString, FString>& P) { return P.Key == B.Type; }))
-			{
-				Buildable.Emplace(B.Type, B.Name);
+				Item.Label = Name;
+				if ((*O)->TryGetStringField(TEXT("blockedBy"), Blocked) && !Blocked.IsEmpty())
+				{
+					Item.bBlocked = true;
+					Item.Label += TEXT("\n") + Blocked;
+				}
+				else if ((*O)->TryGetObjectField(TEXT("cost"), Cost))
+				{
+					Item.Label += TEXT("\n") + CostLine(*Cost);
+				}
+				Buildable.Add(Item);
 			}
 		}
 	}
@@ -1046,18 +1208,26 @@ void AKPCastleActor::ApplyCastle(const TSharedPtr<FJsonObject>& Castle)
 	}
 	RefreshPanel();
 
-	// Надпись: имя замка, склад, стройка.
+	// Надпись: имя замка, склад с доходом в час, жители, войско, набег, стройка. Все числа готовыми присылает сервер.
 	FString Name;
 	Castle->TryGetStringField(TEXT("name"), Name);
 	FString Text = Name;
+	const TSharedPtr<FJsonObject>* Keep = nullptr;
+	if (Castle->TryGetObjectField(TEXT("keep"), Keep))
+	{
+		double L = 0, M = 0;
+		(*Keep)->TryGetNumberField(TEXT("level"), L); (*Keep)->TryGetNumberField(TEXT("maxLevel"), M);
+		Text += FString::Printf(TEXT(", уровень %d из %d"), (int32)L, (int32)M);
+	}
 	const TSharedPtr<FJsonObject>* Storage = nullptr;
 	const TSharedPtr<FJsonObject>* Names = nullptr;
+	const TSharedPtr<FJsonObject>* PerHour = nullptr;
 	if (Castle->TryGetObjectField(TEXT("storage"), Storage))
 	{
 		Castle->TryGetObjectField(TEXT("resourceNames"), Names);
+		Castle->TryGetObjectField(TEXT("perHour"), PerHour);
 		FString Line;
-		// Порядок как в цепочке хлеба; ресурс, которого сервер не прислал, пропускаем.
-		const TCHAR* Keys[] = { TEXT("wood"), TEXT("stone"), TEXT("grain"), TEXT("flour"), TEXT("bread") };
+		const TCHAR* Keys[] = { TEXT("gold"), TEXT("wood"), TEXT("stone"), TEXT("grain"), TEXT("flour"), TEXT("bread"), TEXT("silver") };
 		for (const TCHAR* Key : Keys)
 		{
 			double Amount = 0;
@@ -1065,9 +1235,45 @@ void AKPCastleActor::ApplyCastle(const TSharedPtr<FJsonObject>& Castle)
 			FString Label = Key;
 			if (Names) { (*Names)->TryGetStringField(Key, Label); }
 			Line += FString::Printf(TEXT("%s%s %d"), Line.IsEmpty() ? TEXT("") : TEXT("   "), *Label, (int32)Amount);
+			double Rate = 0;
+			if (PerHour && (*PerHour)->TryGetNumberField(Key, Rate) && FMath::RoundToInt32(Rate) != 0)
+			{
+				Line += FString::Printf(TEXT(" (%+d)"), FMath::RoundToInt32(Rate));
+			}
 		}
+		double Cap = 0;
+		if (Castle->TryGetNumberField(TEXT("storageCap"), Cap)) { Line += FString::Printf(TEXT("   Склад до %d"), (int32)Cap); }
 		Text += TEXT("\n") + Line;
 	}
+	const TSharedPtr<FJsonObject>* People = nullptr;
+	if (Castle->TryGetObjectField(TEXT("people"), People))
+	{
+		double Res = 0, Idle = 0, Houses = 0, HousesMax = 0; bool bHungry = false;
+		(*People)->TryGetNumberField(TEXT("residents"), Res); (*People)->TryGetNumberField(TEXT("idle"), Idle);
+		(*People)->TryGetNumberField(TEXT("houses"), Houses); (*People)->TryGetNumberField(TEXT("housesMax"), HousesMax);
+		(*People)->TryGetBoolField(TEXT("hungry"), bHungry);
+		Text += FString::Printf(TEXT("\nЖителей %d, без дела %d, домов %d из %d%s"), (int32)Res, (int32)Idle, (int32)Houses, (int32)HousesMax, bHungry ? TEXT(", ГОЛОД") : TEXT(""));
+	}
+	const TSharedPtr<FJsonObject>* Army = nullptr;
+	const TSharedPtr<FJsonObject>* Raid = nullptr;
+	FString WarLine;
+	if (Castle->TryGetObjectField(TEXT("army"), Army))
+	{
+		double Sol = 0, Power = 0, Training = 0, Wounded = 0;
+		(*Army)->TryGetNumberField(TEXT("soldiers"), Sol); (*Army)->TryGetNumberField(TEXT("power"), Power);
+		(*Army)->TryGetNumberField(TEXT("training"), Training); (*Army)->TryGetNumberField(TEXT("wounded"), Wounded);
+		WarLine = FString::Printf(TEXT("Воинов %d, сила %d"), (int32)Sol, (int32)Power);
+		if (Training > 0) { WarLine += FString::Printf(TEXT(", учатся %d"), (int32)Training); }
+		if (Wounded > 0) { WarLine += FString::Printf(TEXT(", раненых %d"), (int32)Wounded); }
+	}
+	if (Castle->TryGetObjectField(TEXT("raid"), Raid))
+	{
+		double Power = 0, Left = 0; bool bWarned = false;
+		(*Raid)->TryGetNumberField(TEXT("power"), Power); (*Raid)->TryGetNumberField(TEXT("secondsLeft"), Left);
+		(*Raid)->TryGetBoolField(TEXT("warned"), bWarned);
+		WarLine += FString::Printf(TEXT("%s%s силой %d через %d с"), WarLine.IsEmpty() ? TEXT("") : TEXT("   "), bWarned ? TEXT("ИДЁТ НАБЕГ") : TEXT("Набег"), (int32)Power, (int32)Left);
+	}
+	if (!WarLine.IsEmpty()) { Text += TEXT("\n") + WarLine; }
 	if (!QueueLine.IsEmpty())
 	{
 		Text += TEXT("\n") + QueueLine;
@@ -1085,7 +1291,7 @@ const FKPBuilding* AKPCastleActor::FindBuilding(const FString& Id) const
 FString AKPCastleActor::CostLine(const TSharedPtr<FJsonObject>& Cost) const
 {
 	FString Line;
-	const TCHAR* Keys[] = { TEXT("wood"), TEXT("stone"), TEXT("grain"), TEXT("flour"), TEXT("bread") };
+	const TCHAR* Keys[] = { TEXT("gold"), TEXT("wood"), TEXT("stone"), TEXT("grain"), TEXT("flour"), TEXT("bread"), TEXT("silver") };
 	for (const TCHAR* Key : Keys)
 	{
 		double Amount = 0;
@@ -1121,12 +1327,15 @@ void AKPCastleActor::SelectAtScreen(const FVector2D& Screen)
 	}
 	if (Id.IsEmpty() && Hit.bBlockingHit)
 	{
-		// щелчок по земле двора: какая это клетка и свободна ли она
+		// щелчок по своей земле: какая это клетка и свободна ли она
 		const FVector L = GetActorTransform().InverseTransformPosition(Hit.ImpactPoint);
 		const int32 CY = FMath::FloorToInt32((L.X + GridHeight * CellSize / 2) / CellSize);
 		const int32 CX = FMath::FloorToInt32((L.Y + GridWidth * CellSize / 2) / CellSize);
-		const bool bInside = CX >= 0 && CY >= 0 && CX < GridWidth && CY < GridHeight;
-		const bool bTaken = Buildings.ContainsByPredicate([CX, CY](const FKPBuilding& B) { return B.X == CX && B.Y == CY; });
+		const bool bInside = CX >= LandFrom && CY >= LandFrom && CX < LandTo && CY < LandTo;
+		const bool bTaken = Buildings.ContainsByPredicate([CX, CY](const FKPBuilding& B)
+		{
+			return B.X >= 0 && CX >= B.X && CX < B.X + B.Size && CY >= B.Y && CY < B.Y + B.Size;
+		});
 		if (bInside && !bTaken)
 		{
 			SelectCell(CX, CY);
@@ -1181,13 +1390,13 @@ void AKPCastleActor::RefreshPanel()
 	const bool bCell = SelCellX >= 0 && SelCellY >= 0;
 	if (bCell)
 	{
-		Text = Buildable.Num() > 0 ? TEXT("Свободная клетка. Что построить?") : TEXT("Свободная клетка");
+		Text = Buildable.Num() > 0 ? TEXT("Свободное место. Что построить? Здание займёт 2 на 2 клетки от отмеченной, стена и ворота одну.") : TEXT("Свободное место");
 	}
 	else if (!B)
 	{
-		Text = TEXT("Щёлкните по постройке, стене, воротам или свободной клетке");
+		Text = TEXT("Щёлкните по постройке или по свободной земле. Камера: W A S D и колёсико мыши");
 	}
-	else if (B->Level == 0)
+	else if (B->bBuilding || B->Level == 0)
 	{
 		Text = FString::Printf(TEXT("%s: идёт стройка"), *B->Name);
 	}
@@ -1196,6 +1405,7 @@ void AKPCastleActor::RefreshPanel()
 		Text = FString::Printf(TEXT("%s, уровень %d из %d"), *B->Name, B->Level, B->MaxLevel);
 		if (!B->UpgradeLine.IsEmpty()) { Text += TEXT("\n") + B->UpgradeLine; bCanUpgrade = true; }
 		else { Text += TEXT("\nВыше уровня нет"); }
+		if (!B->InfoLine.IsEmpty()) { Text += TEXT("\n") + B->InfoLine; }
 		if (!B->ReadyLine.IsEmpty()) { Text += TEXT("\n") + B->ReadyLine; }
 	}
 	PanelText->SetText(FText::FromString(Text));
@@ -1206,26 +1416,31 @@ void AKPCastleActor::RefreshPanel()
 		BuildRow->ClearChildren();
 		if (bCell)
 		{
-			for (const TPair<FString, FString>& P : Buildable)
+			for (const FKPOffer& P : Buildable)
 			{
-				const FString Type = P.Key;
-				BuildRow->AddSlot().AutoWidth().Padding(0, 0, 10, 0)
+				const FString Type = P.Type;
+				BuildRow->AddSlot()
 				[
 					SNew(SButton)
-					.ContentPadding(FMargin(14, 8))
+					.ContentPadding(FMargin(12, 6))
+					.IsEnabled(!P.bBlocked)
 					.OnClicked_Lambda([Weak = TWeakObjectPtr<AKPCastleActor>(this), Type]()
 					{
 						if (Weak.IsValid()) { Weak->SendBuild(Type); }
 						return FReply::Handled();
 					})
 					[
-						SNew(STextBlock).Text(FText::FromString(P.Value))
-						.Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
+						SNew(STextBlock).Text(FText::FromString(P.Label))
+						.Font(FCoreStyle::GetDefaultFontStyle("Bold", 12))
 					]
 				];
 			}
 		}
 		BuildRow->SetVisibility(bCell ? EVisibility::Visible : EVisibility::Collapsed);
+	}
+	if (DemolishButton.IsValid())
+	{
+		DemolishButton->SetVisibility(B && B->Type != TEXT("keep") ? EVisibility::Visible : EVisibility::Collapsed);
 	}
 	UpgradeButton->SetVisibility(B ? EVisibility::Visible : EVisibility::Collapsed);
 	UpgradeButton->SetEnabled(bCanUpgrade);

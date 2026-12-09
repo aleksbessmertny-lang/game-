@@ -9,7 +9,8 @@ class UStaticMesh;
 class UStaticMeshComponent;
 class STextBlock;
 class SWidget;
-class SHorizontalBox;
+class SWrapBox;
+class ACameraActor;
 
 /** Одна постройка так, как её прислал сервер. */
 struct FKPBuilding
@@ -20,7 +21,9 @@ struct FKPBuilding
 	int32 X = -1;
 	int32 Y = -1;
 	bool bUpgrading = false;
-	bool bFixed = false;   // стена и ворота: на клетку не ставятся
+	bool bBuilding = false; // ещё строится: на клетках только леса
+	int32 Size = 1;         // сторона в клетках
+	FString InfoLine;       // работники, выработка
 	// для панели выбранной постройки
 	FString Name;
 	int32 MaxLevel = 1;
@@ -47,13 +50,13 @@ public:
 
 	/** Сторона клетки, см. */
 	UPROPERTY(EditAnywhere, Category = "Замок")
-	float CellSize = 400.f;
+	float CellSize = 200.f;
 
 	UPROPERTY(EditAnywhere, Category = "Замок")
-	int32 GridWidth = 6;
+	int32 GridWidth = 88;
 
 	UPROPERTY(EditAnywhere, Category = "Замок")
-	int32 GridHeight = 6;
+	int32 GridHeight = 88;
 
 private:
 	// ----- вид -----
@@ -94,7 +97,23 @@ private:
 	void SendBuild(const FString& BuildingType);
 	int32 SelCellX = -1;                                  // выбранная свободная клетка
 	int32 SelCellY = -1;
-	TArray<TPair<FString, FString>> Buildable;            // что можно заложить: ключ и название
+	struct FKPOffer { FString Type; FString Label; bool bBlocked = false; int32 Size = 1; };
+	TArray<FKPOffer> Buildable;                           // что можно заложить
+	int32 LandFrom = 22;                                  // своя земля: клетки [LandFrom, LandTo)
+	int32 LandTo = 66;
+	FVector BuildingCenter(const FKPBuilding& B) const;
+	void BuildWallCells();
+	FString TimeText(double Minutes) const;
+
+	// ----- камера -----
+	UPROPERTY(Transient)
+	TObjectPtr<ACameraActor> ViewCam;
+	FVector Focus = FVector::ZeroVector;
+	float Zoom = 3000.f;
+	void PanForward(float V);
+	void PanRight(float V);
+	void ZoomAxis(float V);
+	void UpdateCamera();
 	void SendOrder(const FString& Type, const FString& BuildingId, const FString& BuildingType = FString(), int32 X = -1, int32 Y = -1);
 	void OnOrder(FHttpRequestPtr Req, FHttpResponsePtr Res, bool bOk);
 	void RefreshPanel();
@@ -130,7 +149,8 @@ private:
 	TSharedPtr<STextBlock> PanelText;
 	TSharedPtr<STextBlock> NoticeText;
 	TSharedPtr<SWidget> UpgradeButton;
-	TSharedPtr<SHorizontalBox> BuildRow;
+	TSharedPtr<SWrapBox> BuildRow;
+	TSharedPtr<SWidget> DemolishButton;
 	FString Notice;
 	void SetStatus(const FString& Text);
 };

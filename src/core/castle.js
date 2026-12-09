@@ -6,18 +6,19 @@ import {
   TICK_SECONDS, TICKS_PER_HOUR, MILLI, RESOURCES, RESOURCE_NAMES, UNCAPPED, BUILDINGS, FIELD,
   TAX_PER_RESIDENT_HOUR, BREAD_PER_RESIDENT_HOUR, RESIDENTS_PER_KEEP_LEVEL, RESIDENTS_PER_HOUSE,
   HOUSES_PER_KEEP_LEVEL, KEEP_MAX_LEVEL, KEEP_NEEDS, STORAGE, BUILDERS, UNITS, TRAIN_QUEUE_PER_BARRACKS,
-  HOSPITAL, SIEGE, START, LOG_KEEP, BATTLES_KEEP, VALUE, LOOT, DEFENSE, DOCTRINE, REBUILD_HOLD_HOURS, REBUILD_HOLD_TYPES,
+  HOSPITAL, ACADEMY, SIEGE, START, LOG_KEEP, BATTLES_KEEP, VALUE, LOOT, DEFENSE, DOCTRINE, REBUILD_HOLD_HOURS, REBUILD_HOLD_TYPES,
   buildingCost, buildingMinutes, storageMeasure, levelFactor, unitValue, keepHours, defenseBudget, defensePoints10,
 } from './config.js';
 import { terrainOf, landAndHaul, landRows, GRASS, FOREST } from './terrain.js';
 import { simulateBattle, RESULT_NAMES, SIDES } from './battle.js';
 import { UNIT_TYPES } from './units.js';
 import { hashString } from './rng.js';
+import { typicalBuild } from './bot.js';
 
 // Меняется, когда устройство замка меняется так, что старые сохранения не годятся.
-export const CASTLE_VERSION = 4;
+export const CASTLE_VERSION = 5;
 
-const BUFFER_HOURS = 4; // [задано заново] сколько часов выработки здание держит у себя до сбора
+const BUFFER_HOURS = 12; // [задано заново] сколько часов выработки здание держит у себя до сбора: ночь сна не должна ничего стоить
 const LAND_FROM = (FIELD.size - FIELD.landStart) / 2;
 const LAND_TO = LAND_FROM + FIELD.landStart; // не включительно
 const ticks = (minutes) => Math.round((minutes * 60) / TICK_SECONDS);
@@ -185,6 +186,13 @@ function breadNeedPerHour(state) {
   return residents(state) * BREAD_PER_RESIDENT_HOUR + army;
 }
 
+/** Надбавка академии к добыче, в процентах от обычной выработки (100 — без надбавки). */
+export function learnPct(state, b) {
+  if (b && !ACADEMY.produces.includes(BUILDINGS[b.type].produces)) return 100;
+  const level = Math.max(0, ...state.buildings.filter((x) => x.type === 'academy').map((x) => x.level));
+  return 100 + ACADEMY.outputPctPerLevel * Math.max(0, level - 1);
+}
+
 /** Выработка здания в тысячных долях в час при данном числе работников. */
 function outputMilliPerHour(b, workers, pct = 100) {
   const def = BUILDINGS[b.type];
@@ -287,8 +295,16 @@ function stepEconomy(state) {
   for (const b of state.buildings) {
     const def = BUILDINGS[b.type];
     if (!def.produces || b.level === 0) continue;
-    const made = drip(b, 'acc', outputMilliPerHour(b, jobs.get(b.id) || 0, effPct(state, b)));
+    const made = drip(b, 'acc', outputMilliPerHour(b, jobs.get(b.id) || 0, (effPct(state, b) * learnPct(state, b)) / 100));
     if (made === 0) continue;
+    if (def.feeds) {
+      // Хлебная цепочка работает сама: зерно, мука и хлеб идут прямо на склад, собирать их не надо.
+      // Иначе замок голодал бы каждую ночь, пока хозяин спит [задано заново: бот показал 11% голода].
+      const want = def.from ? Math.min(made, state.storage[def.from]) : made;
+      const put = want > 0 ? addToStorage(state, def.produces, want) : 0;
+      if (def.from) state.storage[def.from] -= put;
+      continue;
+    }
     const room = bufferCap(b) - b.buffer;
     let amount = Math.min(made, Math.max(0, room));
     if (def.from) amount = Math.min(amount, state.storage[def.from]);
@@ -796,6 +812,14 @@ const ORDERS = {
   },
 
   // Пробная осада: для проверки враг приходит через полчаса игрового времени.
+  // «Типовая застройка»: сервер сам ставит то, что поставил бы эталонный игрок, на что хватает ресурсов.
+  typical(state, _order, events) {
+    const done = typicalBuild(state);
+    if (!done) return 'Типовой застройке сейчас нечего добавить: не хватает ресурсов или занята очередь стройки';
+    log(state, events, 'typical', `Типовая застройка: принято заказов ${done}`);
+    return null;
+  },
+
   call_raid(state, _order, events) {
     const s = state.siege;
     const warn = ticks(SIEGE.warnMinutes);
@@ -832,7 +856,7 @@ function hourly(state) {
   for (const b of state.buildings) {
     const def = BUILDINGS[b.type];
     if (!def.produces || b.level === 0) continue;
-    const out = outputMilliPerHour(b, jobs.get(b.id) || 0, effPct(state, b)) / MILLI;
+    const out = outputMilliPerHour(b, jobs.get(b.id) || 0, (effPct(state, b) * learnPct(state, b)) / 100) / MILLI;
     net[def.produces] += out;
     if (def.from) net[def.from] -= out;
   }
@@ -873,7 +897,7 @@ export function castleView(state, secondsPerTick = TICK_SECONDS) {
       building: b.level === 0,
       workers: def.workers ? { busy: jobs.get(b.id) || 0, places: def.workers } : null,
       ready: def.produces
-        ? { res: def.produces, amount: units(b.buffer), cap: units(bufferCap(b)), perHour: outputMilliPerHour(b, jobs.get(b.id) || 0, effPct(state, b)) / MILLI }
+        ? { res: def.produces, amount: units(b.buffer), cap: units(bufferCap(b)), perHour: outputMilliPerHour(b, jobs.get(b.id) || 0, (effPct(state, b) * learnPct(state, b)) / 100) / MILLI }
         : null,
       // Угодья и подвоз, в процентах; steps — шагов телеги до склада; holdSeconds — сколько ещё
       // действует худшее значение после перестройки; idleSeconds — простой после разорения.
@@ -915,6 +939,7 @@ export function castleView(state, secondsPerTick = TICK_SECONDS) {
     // Местность своей земли построчно: '.' открытая земля, 'f' лес, 'r' скалы.
     terrain: landRows(state.id, LAND_FROM, LAND_TO),
     defense: { used: defenseUsed10(state) / 10, budget: defenseBudget(keep.level) },
+    academy: { outputPct: learnPct(state, null) - 100 },
     doctrine: {
       now: { key: doctrineNow.key, name: doctrineNow.name, side: doctrineNow.side, secondsLeft: secs(doctrineEnds) },
       next: doctrineNext ? { key: doctrineNext.key, name: doctrineNext.name, side: doctrineNext.side } : null,

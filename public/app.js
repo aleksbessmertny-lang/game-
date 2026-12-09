@@ -8,8 +8,9 @@ const $app = document.getElementById('app');
 const $sheet = document.getElementById('sheet');
 const $toast = document.getElementById('toast');
 
-const ICONS = { keep: '🏰', farm: '🌾', mill: '🌬️', bakery: '🍞', warehouse: '📦', house: '🏠', barracks: '⚔️', lumber: '🪵', quarry: '⛏️', road: '', moat: '', pit: '', academy: '📜', tower: '🗼', hospital: '⛑️', tavern: '🍺', silvermine: '⚒️', wall: '🧱', gate: '🚪' };
-const RES_ORDER = ['gold', 'wood', 'stone', 'grain', 'flour', 'bread', 'silver'];
+const ICONS = { keep: '🏰', farm: '🌾', mill: '🌬️', bakery: '🍞', warehouse: '📦', house: '🏠', barracks: '⚔️', lumber: '🪵', quarry: '⛏️', road: '', moat: '', pit: '', academy: '📜', tower: '🗼', hospital: '⛑️', tavern: '🍺', silvermine: '⚒️', mine: '⛰️', smelter: '🔥', toolshop: '🔨', armory: '🛡️', guildyard: '⚙️', tiltyard: '🏇', wall: '🧱', gate: '🚪' };
+const RES_ORDER = ['gold', 'wood', 'stone', 'grain', 'flour', 'bread', 'silver', 'ore', 'iron', 'tools', 'weapons'];
+const RARE = new Set(['ore', 'iron', 'tools', 'weapons']); // показываются, когда появились
 
 let castle = null;
 let receivedAt = 0;
@@ -96,7 +97,7 @@ function render() {
   $app.innerHTML = `
     ${api.mode === 'demo' ? '<div class="demo">Пробный пульт: замок живёт в этом браузере. Время ускорено в 20 раз.</div>' : ''}
     <div class="row spread"><h1>${esc(c.name)} · ур. ${c.keep.level}</h1><button class="link" id="logout">выйти</button></div>
-    <div class="res">${RES_ORDER.map((r) => `<div class="${r !== 'silver' && c.storage[r] >= c.storageCap ? 'full' : ''}"><b>${fmt(c.storage[r])}</b><span>${c.resourceNames[r]}</span><small class="${c.perHour[r] < 0 ? 'neg' : ''}">${c.perHour[r] > 0 ? '+' : ''}${fmt(c.perHour[r])}/ч</small></div>`).join('')}</div>
+    <div class="res">${RES_ORDER.filter((r) => !RARE.has(r) || c.storage[r] > 0 || c.perHour[r]).map((r) => `<div class="${r !== 'silver' && c.storage[r] >= c.storageCap ? 'full' : ''}"><b>${fmt(c.storage[r])}</b><span>${c.resourceNames[r]}</span><small class="${c.perHour[r] < 0 ? 'neg' : ''}">${c.perHour[r] > 0 ? '+' : ''}${fmt(c.perHour[r])}/ч</small></div>`).join('')}</div>
     <p class="small muted">Склад: по ${fmt(c.storageCap)} каждого, укрыто ${fmt(c.protected)}. Жителей ${p.residents}, без дела ${p.idle}, домов ${p.houses} из ${p.housesMax}${p.hungry ? ' · <b class="bad">жителям не хватает хлеба</b>' : ''}.
       Войско: ${armyText(c.army.byType)}, мощь ${c.army.power}${c.army.training ? ` (+${c.army.training} в найме)` : ''}${c.army.wounded ? `, раненых ${c.army.wounded}` : ''}${c.army.hungry ? ' · <b class="bad">войско голодает</b>' : ''}.</p>
 
@@ -194,6 +195,16 @@ function showBuilding(id) {
         <label class="row spread">Молчать, пока враг дальше <select id="t-hold">${[0, 2, 3, 4, 6].map((n) => opt(String(n), String(o.hold), n ? `${n} шагов` : 'не молчать')).join('')}</select></label>
       </div>`);
   }
+  if (b.ready && !b.building && b.ready.res !== 'tools') {
+    extra.push(`<p class="small"><label><input type="checkbox" id="equip" ${b.equipped ? 'checked' : ''}> Оснастка: здание берёт инструменты со склада и работает как на уровень выше${b.equipped && !b.equipOn ? ' <b class="bad">(инструментов нет)</b>' : ''}</label></p>`);
+  }
+  if (b.type === 'keep') {
+    const P = castle.paths;
+    extra.push(`<h2>Пути</h2><p class="small muted">Путь задаёт, чем живёт город. Главный выбирается на 3-м уровне замка, побочный на 5-м и даёт половину. Прибавка действует, пока стоит сердце квартала.${P.changeSecondsLeft ? ` Сменить можно через ${left(P.changeSecondsLeft)}.` : ''}</p>
+      <div class="list">${P.list.map((p) => `<div><b>${esc(p.name)}</b>${p.slot ? ` — ${p.slot === 'main' ? 'главный' : 'побочный'}${p.heartBuilt ? `, действует ${p.effectPct.now}%` : ` · постройте «${esc(p.heartName)}»`}` : ''}
+        <div class="small muted">${esc(p.text)}. Главным ${p.effectPct.main}%, побочным ${p.effectPct.side}%.</div>
+        ${p.slot ? '' : `<div class="row"><button data-path="${p.key}" data-slot="main" ${P.canMain ? '' : 'disabled'}>${P.main ? 'Сменить главный на этот' : 'Выбрать главным'}</button>${P.main ? `<button data-path="${p.key}" data-slot="side" ${P.canSide ? '' : 'disabled'}>Выбрать побочным</button>` : ''}</div>`}</div>`).join('')}</div>`);
+  }
   if (b.ready) extra.push(`<p>Накоплено: ${fmt(b.ready.amount)} из ${fmt(b.ready.cap)} (${castle.resourceNames[b.ready.res].toLowerCase()}).</p>`);
   if (b.type === 'barracks' && !b.building) {
     extra.push(`<p class="small muted">В найме ${a.training} из ${a.trainMax}${a.training ? `, следующий через <span data-left="${a.trainSecondsLeft}">${left(a.trainSecondsLeft)}</span>` : ''}.</p>
@@ -219,6 +230,8 @@ function showBuilding(id) {
   document.getElementById('close').onclick = closeSheet;
   document.getElementById('upgrade')?.addEventListener('click', () => order({ type: 'upgrade', buildingId: b.id }));
   document.getElementById('heal')?.addEventListener('click', () => order({ type: 'heal' }));
+  document.getElementById('equip')?.addEventListener('change', (ev) => order({ type: 'equip', buildingId: b.id, on: ev.target.checked }));
+  $sheet.querySelectorAll('[data-path]').forEach((el) => (el.onclick = () => order({ type: 'path_choose', path: el.dataset.path, slot: el.dataset.slot })));
   const sendTower = () => order({
     type: 'tower_order', buildingId: b.id, target: document.getElementById('t-target').value,
     top: document.getElementById('t-top').value, hold: Number(document.getElementById('t-hold').value),

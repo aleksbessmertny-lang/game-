@@ -21,7 +21,7 @@ export const MILLI = 1000;
 
 // ---------- ресурсы ----------
 
-export const RESOURCES = ['gold', 'wood', 'stone', 'grain', 'flour', 'bread', 'silver'];
+export const RESOURCES = ['gold', 'wood', 'stone', 'grain', 'flour', 'bread', 'silver', 'ore', 'iron', 'tools', 'weapons'];
 export const RESOURCE_NAMES = {
   gold: 'Золото',
   wood: 'Дерево',
@@ -30,6 +30,10 @@ export const RESOURCE_NAMES = {
   flour: 'Мука',
   bread: 'Хлеб',
   silver: 'Серебро',
+  ore: 'Руда',
+  iron: 'Железо',
+  tools: 'Инструменты',
+  weapons: 'Оружие',
 };
 // Серебро не лежит на складе и грабителям не достаётся [пример].
 export const UNCAPPED = new Set(['silver']);
@@ -112,6 +116,31 @@ export const BUILDINGS = {
   silvermine: {
     name: 'Серебряный рудник', size: 2, cost: { wood: 300, stone: 300, gold: 100 }, minutes: 10, needsKeep: 3,
     workers: 2, produces: 'silver', perWorkerHour: 5.5, // 11 серебра в час с рудника [пример]
+  },
+  // Ремёсла работают потоком, как пекарня [дизайн]; числа цепочек [задано заново].
+  // also — что ещё уходит на единицу товара, кроме главного сырья.
+  mine: {
+    name: 'Рудник', size: 2, cost: { wood: 200, stone: 100 }, minutes: 6, needsKeep: 3,
+    workers: 4, produces: 'ore', perWorkerHour: 15,
+  },
+  smelter: {
+    name: 'Плавильня', size: 2, cost: { wood: 200, stone: 200 }, minutes: 6, needsKeep: 3,
+    workers: 2, produces: 'iron', from: 'ore', also: { wood: 1 }, perWorkerHour: 30,
+  },
+  toolshop: {
+    name: 'Мастерская инструментов', size: 2, cost: { wood: 300, stone: 200, gold: 100 }, minutes: 8, needsKeep: 3, needsPath: 'craft',
+    workers: 2, produces: 'tools', from: 'iron', also: { wood: 1 }, perWorkerHour: 15,
+  },
+  armory: {
+    name: 'Оружейная', size: 2, cost: { wood: 300, stone: 200, gold: 100 }, minutes: 8, needsKeep: 3, needsPath: 'war',
+    workers: 2, produces: 'weapons', from: 'iron', also: { wood: 1 }, perWorkerHour: 15,
+  },
+  // Сердца кварталов Путей: прибавка Пути действует, пока сердце стоит [моё прочтение].
+  guildyard: {
+    name: 'Цеховой двор', size: 2, cost: { wood: 400, stone: 300, gold: 150 }, minutes: 10, needsKeep: 3, needsPath: 'craft', single: true, upgradable: false,
+  },
+  tiltyard: {
+    name: 'Ристалище', size: 2, cost: { wood: 400, stone: 300, gold: 150 }, minutes: 10, needsKeep: 3, needsPath: 'war', single: true, upgradable: false,
   },
   road: {
     name: 'Дорога', size: 1, cost: { stone: 1 }, minutes: 0, upgradable: false, // [задано заново]
@@ -201,10 +230,33 @@ export const DOCTRINE = {
 };
 
 // ---------- академия ----------
-// [задано заново] В примере пятый уровень замка шёл быстрее замысла, «потому что к нему изучены
-// исследования на производство». Пока исследований нет, их заменяет сама академия:
-// каждый её уровень выше первого прибавляет к добыче дерева и камня.
+// [решено Александром 2026-12-09] Каждый уровень академии выше первого прибавляет 5% к добыче дерева и камня.
+// В примере пятый уровень замка шёл быстрее замысла, «потому что к нему изучены исследования на производство»;
+// пока лестниц исследований нет, их заменяет сама академия.
 export const ACADEMY = { outputPctPerLevel: 5, produces: ['wood', 'stone'] };
+
+// ---------- Пути ----------
+// Любой Путь даёт одну и ту же прибавку ценности в час; размер эффекта e = min(s / f, eMax),
+// где f — доля дохода, которую эталонный замок тратит на удешевляемое [дизайн].
+export const PATH = {
+  mainShare: 0.06, sideShare: 0.03, eMax: 0.4,   // [дизайн]
+  mainKeep: 3, sideKeep: 5,                      // [дизайн] главный Путь с 3-го уровня замка, побочный с 5-го
+  changeDays: 7, changeCostShare: 0.5,           // [дизайн] смена не чаще раза в 7 суток, квартал за половину цены
+  keepBoost: { 3: 1.06, 5: 1.09 },               // [дизайн, моё прочтение] цена замка растёт на долю прибавки
+  toolsShare: 0.2,                               // [дизайн] инструменты заменяют до 20% цены стройки по ценности
+  equipCostShare: 0.5,                           // [дизайн] оснастка съедает инструментов на половину своей прибавки
+  craftMargin: { main: 0.2, side: 0.1 },         // [дизайн] надбавка мастерства к ценности товара
+  goodsShelter: 2,                               // [дизайн] товаров укрыто вдвое больше, чем сырья
+  list: {
+    craft: { name: 'Ремесло', heart: 'guildyard', workshop: 'toolshop', good: 'tools', spendShare: 0.65, text: 'Стройка и улучшения дешевле; инструменты заменяют часть дерева и камня' },
+    war: { name: 'Ратное дело', heart: 'tiltyard', workshop: 'armory', good: 'weapons', spendShare: 0.15, rewardMain: 0.1, text: 'Войско ест меньше хлеба; больше награда за осады и набеги; оружие заменяет золото в найме' },
+  },
+};
+/** Размер эффекта Пути: slot — 'main' или 'side'. */
+export function pathEffect(path, slot) {
+  const s = slot === 'main' ? PATH.mainShare : PATH.sideShare;
+  return Math.min(s / PATH.list[path].spendShare, PATH.eMax);
+}
 
 // ---------- карта государства ----------
 // Размер карты, лагеря и их добыча — из примера; остальное задано заново до замера ботом.
@@ -313,7 +365,12 @@ export function resourceValues() {
   // Цепочка хлеба: три работника на 120 хлеба, то есть 40 хлеба на работника.
   const breadPerWorker = BUILDINGS.bakery.perWorkerHour / 3;
   const bread = g / (REFERENCE_SHARE.bread * breadPerWorker);
-  return { gold: 1, wood, stone, grain: bread / 3, flour: (bread * 2) / 3, bread, silver: 0 };
+  // Товар: сырьё плюс труд мастера, сосчитанный налогами за время изготовления [дизайн]; надбавка мастерства главного Пути.
+  const labour = (type) => g / BUILDINGS[type].perWorkerHour;
+  const ore = labour('mine');
+  const iron = ore + wood + labour('smelter');
+  const good = (1 + 0.2) * (iron + wood + labour('toolshop'));
+  return { gold: 1, wood, stone, grain: bread / 3, flour: (bread * 2) / 3, bread, silver: 0, ore, iron, tools: good, weapons: good };
 }
 export const VALUE = resourceValues();
 

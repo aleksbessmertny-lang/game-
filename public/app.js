@@ -78,87 +78,270 @@ function fmt(n) {
   return String(Math.round(n * 10) / 10).replace('.', ',');
 }
 
+// ---------- главный экран: замок на весь экран ----------
+const RES_ICONS = { gold: '🪙', wood: '🪵', stone: '🪨', grain: '🌾', flour: '🥣', bread: '🍞', silver: '⚪', ore: '⛰️', iron: '🔩', tools: '🔨', weapons: '🗡️' };
+const TOP_RES = ['gold', 'wood', 'stone', 'bread'];
+const SHOP = [
+  ['Хозяйство', ['farm', 'mill', 'bakery', 'house', 'lumber', 'quarry', 'warehouse', 'mine', 'smelter', 'toolshop', 'armory', 'silvermine']],
+  ['Войско и город', ['barracks', 'academy', 'hospital', 'tavern', 'guildyard', 'tiltyard']],
+  ['Оборона', ['wall', 'gate', 'tower', 'moat', 'pit', 'road']],
+];
+const ABOUT = {
+  farm: 'Растит зерно. Ставьте на открытой земле', mill: 'Мелет зерно в муку', bakery: 'Печёт хлеб из муки: им кормятся жители и войско',
+  house: 'Шесть жителей: налог и рабочие руки', lumber: 'Дерево. Ставьте у леса', quarry: 'Камень. Ставьте у скал',
+  warehouse: 'Больше места и укрытый запас', barracks: 'Наём войска', academy: 'Нужна замку со 2-го уровня; прибавляет добычу',
+  hospital: 'Лечит раненых', tower: 'Стреляет по врагу', wall: 'Задерживает врага', gate: 'Проход в стене для своих',
+  moat: 'Замедляет врага, не пускает тараны', pit: 'Ловушка, срабатывает один раз', road: 'Ускоряет подвоз',
+  mine: 'Руда. Ставьте у скал', smelter: 'Плавит железо из руды и дерева', toolshop: 'Инструменты из железа', armory: 'Оружие из железа',
+  guildyard: 'Сердце Пути «Ремесло»', tiltyard: 'Сердце Пути «Ратное дело»', tavern: 'Благо для горожан', silvermine: 'Серебро',
+};
+let cellPx = 0;
+let selectedId = null;
+let placing = null; // { type, x, y }
+let shownRes = false;
+
+function ensureStage() {
+  if (document.getElementById('stage')) return;
+  document.body.classList.add('game');
+  cellPx = Math.max(16, Math.min(30, Math.floor(Math.min(window.innerWidth, 700) / 20)));
+  $app.innerHTML = `
+    <div id="stage"><div class="plan" id="plan"><canvas id="terrain"></canvas><div id="tiles"></div></div></div>
+    <div class="hud" id="hud"></div>
+    <div class="chips" id="chips"></div>
+    <div class="zoom"><button id="z-in">+</button><button id="z-out">−</button></div>
+    <button class="fab left" id="f-realm"><b>🗺️</b><span>Карта</span></button>
+    <button class="fab left2" id="f-menu"><b>📜</b><span>Дела</span></button>
+    <button class="fab right" id="f-shop"><b>🔨</b><span>Строить</span></button>
+    <div class="actionbar hidden" id="actionbar"></div>`;
+  const $stage = document.getElementById('stage');
+  const $plan = document.getElementById('plan');
+  document.getElementById('f-realm').onclick = () => showRealm();
+  document.getElementById('f-menu').onclick = showMenu;
+  document.getElementById('f-shop').onclick = showShop;
+  const zoom = (k) => {
+    const cx = ($stage.scrollLeft + $stage.clientWidth / 2) / cellPx, cy = ($stage.scrollTop + $stage.clientHeight / 2) / cellPx;
+    cellPx = Math.max(10, Math.min(44, Math.round(cellPx * k)));
+    render();
+    $stage.scrollLeft = cx * cellPx - $stage.clientWidth / 2;
+    $stage.scrollTop = cy * cellPx - $stage.clientHeight / 2;
+  };
+  document.getElementById('z-in').onclick = () => zoom(1.25);
+  document.getElementById('z-out').onclick = () => zoom(0.8);
+  $plan.onclick = (ev) => {
+    const land = castle.field.land;
+    const bubble = ev.target.closest('[data-collect]');
+    if (bubble) return order({ type: 'collect' });
+    const r = $plan.getBoundingClientRect();
+    const cx = land.from + Math.floor((ev.clientX - r.left) / cellPx), cy = land.from + Math.floor((ev.clientY - r.top) / cellPx);
+    if (placing) {
+      const size = castle.buildable.find((t) => t.type === placing.type)?.size || 1;
+      placing.x = Math.max(land.from, Math.min(land.to - size, cx - (size > 1 ? 1 : 0)));
+      placing.y = Math.max(land.from, Math.min(land.to - size, cy - (size > 1 ? 1 : 0)));
+      if (size === 1) return placeNow(); // стены и дороги ставятся касанием, одна за другой
+      return render();
+    }
+    const el = ev.target.closest('[data-b]');
+    selectedId = el ? el.dataset.b : null;
+    render();
+  };
+  // Первый показ: замок по центру экрана.
+  requestAnimationFrame(() => {
+    const keep = castle.buildings.find((b) => b.type === 'keep');
+    const land = castle.field.land;
+    $stage.scrollLeft = (keep.x + 2 - land.from) * cellPx - $stage.clientWidth / 2;
+    $stage.scrollTop = (keep.y + 2 - land.from) * cellPx - $stage.clientHeight / 2;
+  });
+}
+
+async function placeNow() {
+  const p = placing;
+  if (!p) return;
+  try {
+    setCastle(await api.order({ type: 'build', buildingType: p.type, x: p.x, y: p.y }));
+    const size = castle.buildable.find((t) => t.type === p.type)?.size || 1;
+    if (size > 1) placing = null; // большое здание ставится один раз
+    render();
+  } catch (e) {
+    if (e.castle) setCastle(e.castle);
+    toast(e.message, true);
+  }
+}
+
+/** Что делать дальше: одна строка совета для новичка. */
+function hint(c) {
+  const n = (t) => c.buildings.filter((b) => b.type === t).length;
+  const ready = c.buildings.some((b) => b.ready && b.ready.amount >= 1 && b.ready.amount >= b.ready.cap * 0.2);
+  const keepB = c.buildings.find((b) => b.type === 'keep');
+  if (!n('farm') || !n('mill') || !n('bakery')) return ['Постройте ферму, мельницу и пекарню: без хлеба жители голодают', true];
+  if (c.people.houses < c.people.housesMax) return ['Постройте дома: больше жителей, больше золота и рабочих рук', true];
+  if (!n('lumber') || !n('quarry')) return ['Нужны лесопилка у леса и каменоломня у скал', true];
+  if (ready) return ['Нажмите значок над зданием, чтобы собрать добытое', false];
+  if (n('warehouse') < 2) return ['Постройте два склада: без них не накопить на улучшение замка', true];
+  if (!n('barracks')) return ['Постройте казармы, чтобы нанять войско', true];
+  if (!c.army.soldiers && !c.army.training) return ['Нажмите на казармы и наймите воинов: скоро осада', false];
+  if (!n('wall')) return ['Окружите замок стеной: «Строить», раздел «Оборона»', true];
+  if (keepB?.nextUpgrade && !keepB.nextUpgrade.blockedBy && enough(keepB.nextUpgrade.cost)) return ['Хватает на улучшение замка: нажмите на главный замок', false];
+  if (keepB?.nextUpgrade?.blockedBy) return [keepB.nextUpgrade.blockedBy, false];
+  if (c.keep.level >= 3 && !c.paths.main) return ['Выберите Путь: нажмите на главный замок, «Подробнее»', false];
+  return ['Копите на улучшение замка. Войско может сходить в набег: кнопка «Карта»', false];
+}
+
 function render() {
   if (!castle) return;
+  ensureStage();
   const c = castle;
-  const busy = new Set(c.queue.map((q) => q.buildingId));
-  const readyTotal = c.buildings.reduce((s, b) => s + (b.ready?.amount || 0), 0);
   const land = c.field.land;
   const side = land.to - land.from;
-  const pct = (v) => `${((v - land.from) * 100) / side}%`;
-  const plan = c.buildings.map((b) => `
-    <div class="pb ${b.type} ${busy.has(b.id) ? 'busy' : ''} ${b.building ? 'ghost' : ''}" data-b="${b.id}"
-      style="left:${pct(b.x)};top:${pct(b.y)};width:${(b.size * 100) / side}%;height:${(b.size * 100) / side}%"
-      title="${esc(b.name)}">${b.size > 1 ? `<span>${ICONS[b.type] || '🏗️'}</span>` : ''}${b.size > 1 && b.level ? `<i>${b.level}</i>` : ''}</div>`).join('');
+  const busySet = new Set(c.queue.map((q) => q.buildingId));
+  const $plan = document.getElementById('plan');
+  $plan.style.width = $plan.style.height = `${side * cellPx}px`;
+  $plan.style.backgroundSize = `${cellPx * 2}px ${cellPx * 2}px`;
+  const box = (x, y, size) => `left:${(x - land.from) * cellPx}px;top:${(y - land.from) * cellPx}px;width:${size * cellPx}px;height:${size * cellPx}px`;
+  let tiles = c.buildings.map((b) => {
+    const q = c.queue.find((x) => x.buildingId === b.id && x.started);
+    const ready = b.ready && b.ready.amount >= 1 && b.ready.amount >= b.ready.cap * 0.05;
+    return `<div class="pb ${b.type} ${busySet.has(b.id) ? 'busy' : ''} ${b.building ? 'ghost' : ''} ${b.id === selectedId ? 'sel' : ''}" data-b="${b.id}" style="${box(b.x, b.y, b.size)}">
+      ${b.size > 1 ? `<span style="font-size:${Math.round(b.size * cellPx * 0.55)}px">${ICONS[b.type] || '🏗️'}</span>` : ''}
+      ${b.size > 1 && b.level ? `<i>${b.level}</i>` : ''}
+      ${q ? `<em data-left="${q.secondsLeft}">${left(q.secondsLeft)}</em>` : ''}
+      ${ready && !b.building ? `<u data-collect="1">${RES_ICONS[b.ready.res] || '•'}</u>` : ''}</div>`;
+  }).join('');
+  if (placing) {
+    const t = c.buildable.find((x) => x.type === placing.type);
+    tiles += `<div class="pb placing" style="${box(placing.x, placing.y, t.size)}">${t.size > 1 ? `<span style="font-size:${Math.round(t.size * cellPx * 0.55)}px">${ICONS[t.type] || ''}</span>` : ''}</div>`;
+  }
+  document.getElementById('tiles').innerHTML = tiles;
+  drawTerrain(c);
 
+  // Верхняя полоса: имя, строители, ресурсы.
+  const resList = shownRes ? RES_ORDER.filter((r) => !RARE.has(r) || c.storage[r] > 0 || c.perHour[r]) : TOP_RES;
+  document.getElementById('hud').innerHTML = `
+    <div class="who"><b>${esc(c.name)}</b><span>ур. ${c.keep.level} · 🔨${c.queue.length}/${c.queueMax} · ⚔️${c.army.power}${c.shield?.secondsLeft ? ' 🛡️' : ''}</span></div>
+    <div class="pills ${shownRes ? 'all' : ''}" id="pills">${resList.map((r) => `<div class="${r !== 'silver' && c.storage[r] >= c.storageCap ? 'full' : ''}"><i>${RES_ICONS[r]}</i><b>${fmt(c.storage[r])}</b>${shownRes ? `<small class="${c.perHour[r] < 0 ? 'neg' : ''}">${esc(c.resourceNames[r])} ${c.perHour[r] > 0 ? '+' : ''}${fmt(c.perHour[r])}/ч</small>` : ''}</div>`).join('')}</div>`;
+  document.getElementById('pills').onclick = () => { shownRes = !shownRes; render(); };
+
+  // Плашки: осада и совет.
   const raid = c.raid;
-  const p = c.people;
-  const keep = c.buildings.find((b) => b.type === 'keep');
-  $app.innerHTML = `
-    ${api.mode === 'demo' ? '<div class="demo">Пробный пульт: замок живёт в этом браузере. Время ускорено в 20 раз.</div>' : ''}
-    <div class="row spread"><h1>${esc(c.name)} · ур. ${c.keep.level}</h1><button class="link" id="logout">выйти</button></div>
-    <div class="res">${RES_ORDER.filter((r) => !RARE.has(r) || c.storage[r] > 0 || c.perHour[r]).map((r) => `<div class="${r !== 'silver' && c.storage[r] >= c.storageCap ? 'full' : ''}"><b>${fmt(c.storage[r])}</b><span>${c.resourceNames[r]}</span><small class="${c.perHour[r] < 0 ? 'neg' : ''}">${c.perHour[r] > 0 ? '+' : ''}${fmt(c.perHour[r])}/ч</small></div>`).join('')}</div>
-    <p class="small muted">Склад: по ${fmt(c.storageCap)} каждого, укрыто ${fmt(c.protected)}. Жителей ${p.residents}, без дела ${p.idle}, домов ${p.houses} из ${p.housesMax}${p.hungry ? ' · <b class="bad">жителям не хватает хлеба</b>' : ''}.
-      Войско: ${armyText(c.army.byType)}, мощь ${c.army.power}${c.army.training ? ` (+${c.army.training} в найме)` : ''}${c.army.wounded ? `, раненых ${c.army.wounded}` : ''}${c.army.hungry ? ' · <b class="bad">войско голодает</b>' : ''}.</p>
+  const [tip, canAuto] = hint(c);
+  document.getElementById('chips').innerHTML = `
+    <div class="chip ${raid.warned ? 'alarm' : ''}" id="chip-raid">⚔️ Осада через <span data-left="${raid.secondsLeft}">${left(raid.secondsLeft)}</span> · сила ${raid.power}${c.people.hungry ? ' · 🍞 голод!' : ''}</div>
+    <div class="chip tip"><span>💡 ${esc(tip)}</span>${canAuto ? '<button id="tip-auto">Сделать</button>' : ''}</div>`;
+  document.getElementById('chip-raid').onclick = showMenu;
+  document.getElementById('tip-auto')?.addEventListener('click', () => order({ type: 'typical' }));
 
+  // Нижняя панель: установка здания или действия с выбранным.
+  const $bar = document.getElementById('actionbar');
+  const sel = c.buildings.find((b) => b.id === selectedId);
+  if (placing) {
+    const t = c.buildable.find((x) => x.type === placing.type);
+    const small = t.size === 1;
+    $bar.innerHTML = `<div class="title">${ICONS[t.type] || ''} ${esc(t.name)} <small>${costText(t.cost)}</small></div>
+      <div class="small muted">${small ? 'Касайтесь клеток: каждая ставится сразу.' : 'Нажмите на поле, куда поставить. Двигать карту можно пальцем.'}</div>
+      <div class="row">${small ? '' : '<button class="primary" id="p-ok">✔ Поставить здесь</button>'}<button id="p-cancel">${small ? 'Готово' : '✖ Отмена'}</button></div>`;
+    $bar.classList.remove('hidden');
+    document.getElementById('p-ok')?.addEventListener('click', placeNow);
+    document.getElementById('p-cancel').onclick = () => { placing = null; render(); };
+  } else if (sel) {
+    const up = sel.nextUpgrade;
+    const queueFull = c.queue.length >= c.queueMax;
+    const why = !up ? null : up.blockedBy || (queueFull ? 'Очередь стройки полна' : !enough(up.cost) ? 'Не хватает ресурсов' : null);
+    $bar.innerHTML = `<div class="title">${ICONS[sel.type] || ''} ${esc(sel.name)}${sel.level ? `, уровень ${sel.level}` : ''} <small>${sel.building ? 'строится' : sel.ready ? `${RES_ICONS[sel.ready.res] || ''} ${fmt(sel.ready.perHour)} в час` : ''}</small></div>
+      ${up && !sel.building ? `<div class="small muted">Улучшение: ${costText(up.cost)} · ${mins(up.minutes)}${why ? ` · <b class="bad">${esc(why)}</b>` : ''}</div>` : ''}
+      <div class="row">
+        ${up && !sel.building ? `<button class="primary" id="a-up" ${why ? 'disabled' : ''}>⬆ Улучшить</button>` : ''}
+        ${sel.type === 'barracks' && !sel.building ? '<button class="primary" id="a-info2">⚔️ Нанять</button>' : ''}
+        <button id="a-info">ℹ Подробнее</button><button id="a-x">✖</button></div>`;
+    $bar.classList.remove('hidden');
+    document.getElementById('a-up')?.addEventListener('click', () => order({ type: 'upgrade', buildingId: sel.id }));
+    document.getElementById('a-info').onclick = () => showBuilding(sel.id);
+    document.getElementById('a-info2')?.addEventListener('click', () => showBuilding(sel.id));
+    document.getElementById('a-x').onclick = () => { selectedId = null; render(); };
+  } else {
+    $bar.classList.add('hidden');
+  }
+  document.body.classList.toggle('bar-open', !$bar.classList.contains('hidden'));
+  if (openBuilding) showBuilding(openBuilding);
+  tickClocks();
+}
+
+// Магазин построек.
+function showShop() {
+  openBuilding = null;
+  const c = castle;
+  const queueFull = c.queue.length >= c.queueMax;
+  const card = (type) => {
+    const t = c.buildable.find((x) => x.type === type);
+    if (!t) return '';
+    const instant = t.minutes === 0;
+    const why = t.blockedBy || (!enough(t.cost) ? 'не хватает ресурсов' : !instant && queueFull ? 'очередь стройки полна' : '');
+    const have = c.buildings.filter((b) => b.type === type).length;
+    return `<button class="shopcard ${why ? 'off' : ''}" data-shop="${type}" ${t.blockedBy ? 'disabled' : ''}>
+      <b>${ICONS[type] || '▫️'}</b><span>${esc(t.name)}${have && t.size > 1 ? ` · ${have}` : ''}</span>
+      <small>${costText(t.cost)}${instant ? '' : ` · ${mins(t.minutes)}`}</small>
+      <small class="muted">${esc(why || ABOUT[type] || '')}</small></button>`;
+  };
+  $sheet.innerHTML = `<div class="inner">
+    <div class="row spread"><h1>Строить</h1><button class="link" id="close">закрыть</button></div>
+    <p><button class="primary big" id="s-auto">✨ Построить нужное за меня</button></p>
+    ${SHOP.map(([title, types]) => `<h2>${title}</h2><div class="shop">${types.map(card).join('')}</div>`).join('')}
+    <p class="small muted">Очки обороны: ${fmt(c.defense.used)} из ${c.defense.budget}. Стены, башни, рвы и ямы делят один запас.</p>
+  </div>`;
+  $sheet.classList.remove('hidden');
+  document.getElementById('close').onclick = closeSheet;
+  document.getElementById('s-auto').onclick = () => { closeSheet(); order({ type: 'typical' }); };
+  $sheet.querySelectorAll('[data-shop]').forEach((el) => (el.onclick = () => {
+    const $stage = document.getElementById('stage');
+    const land = c.field.land;
+    const t = c.buildable.find((x) => x.type === el.dataset.shop);
+    // Заготовка встаёт в середине того, что сейчас видно.
+    const x = land.from + Math.round(($stage.scrollLeft + $stage.clientWidth / 2) / cellPx) - (t.size > 1 ? 1 : 0);
+    const y = land.from + Math.round(($stage.scrollTop + $stage.clientHeight * 0.4) / cellPx) - (t.size > 1 ? 1 : 0);
+    placing = { type: t.type, x: Math.max(land.from, Math.min(land.to - t.size, x)), y: Math.max(land.from, Math.min(land.to - t.size, y)) };
+    selectedId = null;
+    closeSheet();
+    render();
+  }));
+}
+
+// «Дела»: стройка, осады, журнал и прочее.
+function showMenu() {
+  openBuilding = null;
+  const c = castle;
+  const raid = c.raid;
+  $sheet.innerHTML = `<div class="inner">
+    <div class="row spread"><h1>Дела замка</h1><button class="link" id="close">закрыть</button></div>
+    ${api.mode === 'demo' ? '<div class="demo">Пробный пульт: замок живёт в этом браузере. Время ускорено в 20 раз.</div>' : ''}
+    <p class="small muted">Склад: по ${fmt(c.storageCap)} каждого, укрыто ${fmt(c.protected)}. Жителей ${c.people.residents}, без дела ${c.people.idle}, домов ${c.people.houses} из ${c.people.housesMax}${c.people.hungry ? ' · <b class="bad">жителям не хватает хлеба</b>' : ''}.
+      Войско: ${armyText(c.army.byType)}, мощь ${c.army.power}${c.army.training ? ` (+${c.army.training} в найме)` : ''}${c.army.wounded ? `, раненых ${c.army.wounded}` : ''}${c.army.hungry ? ' · <b class="bad">войско голодает</b>' : ''}.</p>
     <div class="card raid ${raid.warned ? 'alarm' : ''}">
       ${raid.warned
-        ? `<b>⚔️ Осада через <span data-left="${raid.secondsLeft}">${left(raid.secondsLeft)}</span></b><div class="small">${esc(c.doctrine.now.name)}, удар ${SIDE_NAMES[raid.side]}. Идут: ${armyText(raid.army)} (мощь ${raid.power}). Ваше войско: мощь ${c.army.power}. Стена, ворота и башни помогут.</div>`
-        : `<div class="row spread"><span class="small muted">Осада через <span data-left="${raid.secondsLeft}">${left(raid.secondsLeft)}</span>: угроза ${raid.threat} из ${raid.threatCap}, сила ${raid.power}. Доктрина «${esc(c.doctrine.now.name)}», удар ${SIDE_NAMES[raid.side]}${c.doctrine.next ? `; следующая «${esc(c.doctrine.next.name)}»` : ''}</span><button id="call-raid" class="small">Пробная осада</button></div>`}
+        ? `<b>⚔️ Осада через <span data-left="${raid.secondsLeft}">${left(raid.secondsLeft)}</span></b><div class="small">${esc(c.doctrine.now.name)}, удар ${SIDE_NAMES[raid.side]}. Идут: ${armyText(raid.army)} (мощь ${raid.power}). Ваше войско: мощь ${c.army.power}.</div>`
+        : `<div class="small muted">Осада через <span data-left="${raid.secondsLeft}">${left(raid.secondsLeft)}</span>: угроза ${raid.threat} из ${raid.threatCap}, сила ${raid.power}. «${esc(c.doctrine.now.name)}», удар ${SIDE_NAMES[raid.side]}.</div>`}
+      <div class="row"><button id="polygon">Пробный штурм</button>${raid.warned ? '' : '<button id="call-raid">Позвать осаду сейчас</button>'}</div>
     </div>
-
-    <button class="primary big" id="collect" ${readyTotal ? '' : 'disabled'}>Собрать${readyTotal ? ` (${fmt(readyTotal)})` : ''}</button>
-
-    <h2>План замка</h2>
-    <p class="small muted">Нажмите на здание, чтобы улучшить, или на пустое место, чтобы построить.</p>
-    <div class="plan" id="plan"><canvas id="terrain"></canvas>${plan}</div>
-    <p class="small muted">Тёмно-зелёное — лес, серое — скалы. Очки обороны: ${fmt(c.defense.used)} из ${c.defense.budget}.</p>
-    <div class="row"><button id="typical">Типовая застройка</button><button id="polygon">Пробный штурм на полигоне</button></div>
-    <p><button class="primary big" id="realm">🗺️ Карта государства: походы и клан</button></p>
-    <p class="small muted">«Типовая застройка» сама ставит то, что нужно замку сейчас и на что хватает ресурсов: хозяйство, дома, склады и кольцо стен.${c.academy?.outputPct ? ` Академия прибавляет к добыче дерева и камня ${c.academy.outputPct}%.` : ''}</p>
-
-    <h2>Стройка ${c.queue.length}/${c.queueMax} · строителей ${c.builders}</h2>
+    <h2>Стройка ${c.queue.length}/${c.queueMax}</h2>
     <div class="card">${c.queue.length ? c.queue.map((q) => `
       <div class="q"><div class="row spread"><span>${esc(q.name)} → ${q.toLevel === 1 ? 'стройка' : q.toLevel}</span>
         <span class="small muted">${q.started ? `<span data-left="${q.secondsLeft}">${left(q.secondsLeft)}</span>` : 'ждёт'}</span>
-        <button class="link" data-cancel="${q.id}">отменить</button></div>
-        ${q.started ? `<div class="bar"><i data-bar="${q.secondsLeft}" data-total="${q.totalSeconds}" style="width:0%"></i></div>` : ''}</div>`).join('')
-      : '<span class="muted small">Пусто.</span>'}</div>
-
-    <h2>Осады</h2>
+        <button class="link" data-cancel="${q.id}">отменить</button></div></div>`).join('') : '<span class="muted small">Пусто.</span>'}</div>
+    <h2>Бои</h2>
     <div class="card list">${c.battles.length ? c.battles.map((b) => `
       <div data-battle="${b.id}" style="cursor:pointer"><div class="row spread"><b>${battleTitle(b)}</b><span class="small muted">${ago(b.secondsAgo)}</span></div>
-      <div class="small">${esc(b.resultName)} · пришло ${b.attackers}, защищали ${b.defenders}, уцелело ${b.survivors.defenders}${b.reward ? ` · награда ${b.reward} золота` : ''}</div></div>`).join('')
-      : '<span class="muted small">Осад ещё не было.</span>'}</div>
-
+      <div class="small">${esc(b.resultName)} · пришло ${b.attackers}, защищали ${b.defenders}${b.reward ? ` · награда ${b.reward} золота` : ''} · нажмите, чтобы посмотреть</div></div>`).join('')
+      : '<span class="muted small">Боёв ещё не было.</span>'}</div>
     <h2>Журнал</h2>
     <div class="card list small">${c.log.length ? c.log.map((e) => `<div><span class="muted">${ago(e.secondsAgo)}</span> · ${esc(e.text)}</div>`).join('') : '<span class="muted">Пока тихо.</span>'}</div>
-
-    ${'Notification' in window && Notification.permission === 'default' && api.mode !== 'demo'
-      ? '<p class="center"><button id="notify">Включить уведомления об осадах</button></p>' : ''}
-  `;
-
-  drawTerrain(c);
+    <p class="center">${'Notification' in window && Notification.permission === 'default' && api.mode !== 'demo' ? '<button id="notify">Уведомления об осадах</button> ' : ''}<button class="link" id="logout">выйти из игры</button></p>
+  </div>`;
+  $sheet.classList.remove('hidden');
+  document.getElementById('close').onclick = closeSheet;
   document.getElementById('polygon').onclick = showPolygon;
-  document.getElementById('typical').onclick = () => order({ type: 'typical' });
-  document.getElementById('realm').onclick = () => showRealm();
-  const $plan = document.getElementById('plan');
-  $plan.onclick = (ev) => {
-    const el = ev.target.closest('[data-b]');
-    if (el) return showBuilding(el.dataset.b);
-    const r = $plan.getBoundingClientRect();
-    const x = land.from + Math.floor(((ev.clientX - r.left) / r.width) * side);
-    const y = land.from + Math.floor(((ev.clientY - r.top) / r.height) * side);
-    showBuildMenu(x, y);
-  };
-  $app.querySelectorAll('[data-cancel]').forEach((el) => (el.onclick = () => order({ type: 'cancel', queueId: el.dataset.cancel })));
-  $app.querySelectorAll('[data-battle]').forEach((el) => (el.onclick = () => showBattle(el.dataset.battle)));
-  document.getElementById('collect').onclick = () => order({ type: 'collect' });
-  document.getElementById('call-raid')?.addEventListener('click', () => order({ type: 'call_raid' }));
-  document.getElementById('logout').onclick = () => { api.logout(); unsubscribe?.(); castle = null; renderLogin(); };
-  document.getElementById('notify')?.addEventListener('click', () => Notification.requestPermission().then(render));
+  document.getElementById('call-raid')?.addEventListener('click', () => { closeSheet(); order({ type: 'call_raid' }); });
+  $sheet.querySelectorAll('[data-cancel]').forEach((el) => (el.onclick = async () => { await order({ type: 'cancel', queueId: el.dataset.cancel }); showMenu(); }));
+  $sheet.querySelectorAll('[data-battle]').forEach((el) => (el.onclick = () => showBattle(el.dataset.battle)));
+  document.getElementById('logout').onclick = () => { api.logout(); unsubscribe?.(); castle = null; document.body.classList.remove('game'); closeSheet(); renderLogin(); };
+  document.getElementById('notify')?.addEventListener('click', () => Notification.requestPermission().then(showMenu));
   tickClocks();
-  if (openBuilding) showBuilding(openBuilding);
 }
 
 function tickClocks() {
@@ -242,27 +425,6 @@ function showBuilding(id) {
 }
 
 const busy = (id) => castle.queue.some((q) => q.buildingId === id);
-
-function showBuildMenu(x, y) {
-  openBuilding = null;
-  const queueFull = castle.queue.length >= castle.queueMax;
-  $sheet.innerHTML = `<div class="inner">
-    <div class="row spread"><h1>Что построить?</h1><button class="link" id="close">закрыть</button></div>
-    <p class="small muted">Клетка ${x}, ${y} — левый верхний угол здания.</p>
-    <div class="list">${castle.buildable.map((t) => {
-      const instant = t.minutes === 0;
-      const why = t.blockedBy || (!enough(t.cost) ? 'не хватает ресурсов' : !instant && queueFull ? 'очередь стройки полна' : '');
-      return `<div class="row spread"><span>${ICONS[t.type] || ''} ${esc(t.name)} <span class="small muted">${t.size}×${t.size} · ${costText(t.cost)}${instant ? ' · сразу' : ` · ${mins(t.minutes)}`}${why ? ` · ${esc(why)}` : ''}</span></span>
-        <button data-build="${t.type}" ${why ? 'disabled' : ''}>Поставить</button></div>`;
-    }).join('')}</div>
-  </div>`;
-  $sheet.classList.remove('hidden');
-  document.getElementById('close').onclick = closeSheet;
-  $sheet.querySelectorAll('[data-build]').forEach((el) => (el.onclick = () => {
-    closeSheet();
-    order({ type: 'build', buildingType: el.dataset.build, x, y });
-  }));
-}
 
 function drawTerrain(c) {
   const cv = document.getElementById('terrain');

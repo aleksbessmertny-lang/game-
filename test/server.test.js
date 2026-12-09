@@ -42,9 +42,9 @@ test('сервер: вход, приказы, уведомление о набе
 
   const castle = (await api('/api/castle', null, token)).body;
   assert.equal(castle.name, 'Замок Тест');
-  const wall = castle.buildings.find((b) => b.type === 'wall');
+  const keep = castle.buildings.find((b) => b.type === 'keep');
 
-  const up = await api('/api/order', { type: 'upgrade', buildingId: wall.id }, token);
+  const up = await api('/api/order', { type: 'build', buildingType: 'lumber', x: 30, y: 30 }, token);
   assert.equal(up.status, 200);
   assert.equal(up.body.castle.queue.length, 1);
 

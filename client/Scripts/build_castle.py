@@ -279,6 +279,45 @@ for gx, gy in ((-2300, -2100), (-2500, 2400), (900, -2700), (1900, 3300)):
             plant(x, y, TREES[3:], 0.9); planted += 1
 unreal.log(f"KP_TREES {planted}")
 
+# ---------- трава и цветы ----------
+# Готовые наборы Project Nature из Fab (ставит человек через окно Fab в редакторе, в репозитории их нет).
+# Если наборов нет, луг остаётся просто фактурой.
+def pack_meshes(folder, names):
+    found = []
+    for n in names:
+        path = f"{folder}/{n}"
+        if eal.does_asset_exist(path):
+            found.append(unreal.load_asset(path))
+    return found
+
+def meadow(label, meshes, count, inner, outer, smin, smax, seed, patchiness):
+    if not meshes:
+        return
+    cls = unreal.load_class(None, "/Script/KamennyPredel.KPMeadowActor")
+    a = actors.spawn_actor_from_class(cls, unreal.Vector(0, 0, 0))
+    a.set_actor_label(label); a.set_folder_path("Окрестности/Трава")
+    a.set_editor_property("meshes", meshes)
+    a.set_editor_property("count", count)
+    a.set_editor_property("inner", inner); a.set_editor_property("outer", outer)
+    a.set_editor_property("min_scale", smin); a.set_editor_property("max_scale", smax)
+    a.set_editor_property("seed", seed); a.set_editor_property("patchiness", patchiness)
+    keep = [unreal.Vector(x, y, 230) for x, y in ROAD]
+    for fx, fy, fw, fh, _ in FIELDS:
+        nx, ny = max(1, int(fw / 350)), max(1, int(fh / 350))
+        keep += [unreal.Vector(fx - fw / 2 + (i + 0.5) * fw / nx, fy - fh / 2 + (j + 0.5) * fh / ny, 330) for i in range(nx) for j in range(ny)]
+    a.set_editor_property("keepouts", keep)
+    a.rebuild()
+
+GRASS_DIR = "/Game/PN_GrassLibrary/Meshes/grassMesh"
+FLOWER_DIR = "/Game/PN_MeadowFlowers/Meshes/flowerMesh"
+meadow("Трава", pack_meshes(GRASS_DIR, ["lowGrass_04_01_SM", "lowGrass_09_01_SM", "lowGrass_08_01_SM", "lowGrass_10_02_SM",
+                                         "grass_09_03_mesh", "grass_09_09_mesh", "lowGrass_07_03_SM", "lowGrass_03_02_SM"]),
+       45000, 1520, 6500, 1.4, 2.6, 3, 0.55)
+meadow("Высокая трава", pack_meshes(GRASS_DIR, ["grass_12_11_mesh", "grass_12_12_mesh", "lowGrass_10_01_SM", "grass_05_04_mesh"]),
+       5000, 1520, 6000, 1.3, 2.2, 4, 0.9)
+meadow("Цветы", pack_meshes(FLOWER_DIR, ["flower_17_01", "flower_12_01", "flower_10_02", "flower_17_02", "flower_02_02", "flower_07_02"]),
+       5000, 1520, 5000, 1.5, 2.4, 5, 0.95)
+
 # ---------- замок ----------
 # Постройки, стену и ворота рисует код игры (Source/KamennyPredel/KPCastleActor.cpp):
 # в редакторе — стартовую расстановку, в игре — то, что прислал сервер.

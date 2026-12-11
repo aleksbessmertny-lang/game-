@@ -1101,7 +1101,7 @@ void AKPCastleActor::ZoomAxis(float V)
 void AKPCastleActor::UpdateCamera()
 {
 	if (!ViewCam) { return; }
-	const float Limit = bMapMode ? 44 * MapCell + 500.f : (LandTo - LandFrom) * CellSize / 2 + 1500.f;
+	const float Limit = bMapMode ? 44 * MapCell + 3500.f : (LandTo - LandFrom) * CellSize / 2 + 1500.f;
 	const FVector Mid = bMapMode ? MapOrigin : FVector::ZeroVector;
 	Focus.X = FMath::Clamp(Focus.X, Mid.X - Limit, Mid.X + Limit);
 	Focus.Y = FMath::Clamp(Focus.Y, Mid.Y - Limit, Mid.Y + Limit);
@@ -1956,6 +1956,8 @@ void AKPCastleActor::ToggleMap()
 		// при первом входе смотрим на свой замок на карте
 		for (const FKPSite& S : Sites) { if (S.bMine && OtherFocus.Y < 40000.f && Focus.Equals(MapOrigin, 1.f)) { Focus = SitePos(S.X, S.Y); } }
 	}
+	float TestX = 0.f;
+	if (bMapMode && FParse::Value(FCommandLine::Get(), TEXT("KPMapX="), TestX)) { Focus = MapOrigin + FVector(TestX, 1500.f, 0.f); Zoom = 8000.f; }
 	SelectedSite.Reset();
 	Notice.Reset();
 	if (MapButtonText.IsValid()) { MapButtonText->SetText(FText::FromString(bMapMode ? TEXT("Вернуться в замок") : TEXT("Карта государства"))); }
@@ -2079,7 +2081,100 @@ void AKPCastleActor::BuildRealmLand()
 		const FVector P = SitePos(S.X, S.Y) - MapOrigin;
 		Keep.Add(FVector(P.X, P.Y, 650.f));
 	}
-	auto Scatter = [this, &Keep](const TArray<FString>& Paths, int32 Count, float SMin, float SMax, int32 Seed, float Patch, float Noise, bool bShadow, int32 CullA, int32 CullB)
+	const float Half = 44 * MapCell;            // край клеток карты
+	UMaterialInterface* Water = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/M_Water.M_Water"));
+	UMaterialInterface* Sand = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/M_Sand.M_Sand"));
+	if (!CylMesh) { Rebuild(); }
+	auto Flat = [this](UStaticMesh* Mesh, const FVector& Center, const FVector& Size, float Yaw, UMaterialInterface* Mat)
+	{
+		UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
+		C->SetMobility(EComponentMobility::Movable);
+		C->SetStaticMesh(Mesh);
+		C->SetupAttachment(GetRootComponent());
+		C->SetRelativeLocation(MapOrigin + Center);
+		C->SetRelativeRotation(FRotator(0, Yaw, 0));
+		C->SetRelativeScale3D(Size / 100.f);
+		if (Mat) { C->SetMaterial(0, Mat); }
+		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		C->SetCastShadow(false);
+		C->ComponentTags.Add(TEXT("realmland"));
+		C->RegisterComponent();
+	};
+	FRandomStream Rnd(21);
+
+	// Море на юге (ближний к игроку край): вода, изрезанный берег с пляжем, остров.
+	if (Plane && Water)
+	{
+		Flat(Plane, FVector(Half + 400.f + 20000.f, 0, 3), FVector(40000, 90000, 100), 0, Water);
+		for (float Y = -30000.f; Y <= 30000.f; Y += 900.f)
+		{
+			const float R = Rnd.FRandRange(900.f, 2100.f);
+			const float X = Half + 300.f + 500.f * FMath::Sin(Y / 2600.f) + Rnd.FRandRange(-300.f, 300.f);
+			Flat(CylMesh, FVector(X - R * 0.55f, Y, 4), FVector((R + 260) * 2, (R + 260) * 2, 2), 0, Sand);
+			Flat(CylMesh, FVector(X - R * 0.7f, Y, 5), FVector(R * 2, R * 2, 2), 0, Grass);
+		}
+		const FVector Isle(Half + 5200.f, 2600.f, 0);
+		Flat(CylMesh, Isle + FVector(0, 0, 4), FVector(3900, 4700, 2), 20, Sand);
+		Flat(CylMesh, Isle + FVector(0, 0, 5), FVector(3300, 4100, 2), 20, Grass);
+		PartTag = TEXT("realmland");
+		for (int32 i = 0; i < 7; ++i)
+		{
+			const FVector D = FRotator(0, i * 51.f, 0).RotateVector(FVector(1500, 0, 0));
+			Model(TEXT("rock"), MapOrigin.X + Isle.X + D.X, MapOrigin.Y + Isle.Y + D.Y * 1.2f, -20, FVector(Rnd.FRandRange(2.5f, 5.f)), i * 77.f);
+		}
+		Model(TEXT("tower"), MapOrigin.X + Isle.X, MapOrigin.Y + Isle.Y, 0, FVector(0.9f, 0.9f, 1.2f));
+		PartTag = NAME_None;
+	}
+
+	// Река: с северного леса через равнину к морю. Русло выбираем так, чтобы не задеть объекты карты.
+	float BestY0 = 0, BestPhase = 0, BestClear = -1;
+	auto RiverY = [](float X, float Y0, float Phase) { return Y0 + 2300.f * FMath::Sin(X / 4200.f + Phase) + 700.f * FMath::Sin(X / 1500.f + Phase * 2.3f); };
+	for (int32 Try = 0; Try < 60; ++Try)
+	{
+		const float Y0 = Rnd.FRandRange(-5500.f, 5500.f), Phase = Rnd.FRandRange(0.f, 6.28f);
+		float Clear = 1e9f;
+		for (const FVector& K : Keep)
+		{
+			for (float X = -Half; X <= Half; X += 300.f) { Clear = FMath::Min(Clear, FVector2D::Distance(FVector2D(K.X, K.Y), FVector2D(X, RiverY(X, Y0, Phase)))); }
+		}
+		if (Clear > BestClear) { BestClear = Clear; BestY0 = Y0; BestPhase = Phase; }
+	}
+	if (Water)
+	{
+		const float Step = 380.f;
+		for (float X = -Half - 9000.f; X < Half + 900.f; X += Step)
+		{
+			const float Y1 = RiverY(X, BestY0, BestPhase), Y2 = RiverY(X + Step, BestY0, BestPhase);
+			const float Yaw = FMath::RadiansToDegrees(FMath::Atan2(Y2 - Y1, Step));
+			const float Len = FMath::Sqrt(Step * Step + (Y2 - Y1) * (Y2 - Y1)) + 160.f;
+			const float W = 360.f + 90.f * FMath::Sin(X / 900.f) + (X > Half - 2500.f ? (X - Half + 2500.f) * 0.18f : 0.f); // к устью шире
+			const FVector Mid(X + Step / 2, (Y1 + Y2) / 2, 0);
+			Flat(CubeMesh, Mid + FVector(0, 0, 1.5f), FVector(Len, W + 220.f, 3), Yaw, Sand);
+			Flat(CubeMesh, Mid + FVector(0, 0, 2.5f), FVector(Len, W, 4), Yaw, Water);
+			Keep.Add(FVector(Mid.X, Mid.Y, W / 2 + 330.f));
+		}
+	}
+
+	// Горы на востоке: гряда скал, дальние выше и со снегом.
+	PartTag = TEXT("realmland");
+	for (int32 Row = 0; Row < 4; ++Row)
+	{
+		for (float X = -Half - 6000.f; X < Half - 500.f; X += Rnd.FRandRange(1500.f, 2600.f) * (1.f + Row * 0.25f))
+		{
+			const float Y = Half + 900.f + Row * 2600.f + Rnd.FRandRange(-700.f, 700.f);
+			const float K = (9.f + Row * 9.f) * Rnd.FRandRange(0.8f, 1.25f);
+			const float Tall = Rnd.FRandRange(1.5f, 2.4f) + Row * 0.35f;
+			Model(TEXT("rock"), MapOrigin.X + X, MapOrigin.Y + Y, -K * 12.f, FVector(K, K, K * Tall), Rnd.FRandRange(0.f, 360.f));
+			if (Row >= 2)
+			{
+				const float Peak = K * Tall * 118.f;
+				Part(ConeMesh, FVector(MapOrigin.X + X, MapOrigin.Y + Y, Peak * 0.62f), FVector(K * 95.f, K * 95.f, Peak * 0.42f), TEXT("snow"));
+			}
+		}
+	}
+	PartTag = NAME_None;
+	const FVector2D LimMin(-Half - 9000.f, -30000.f), LimMax(Half - 300.f, Half + 300.f);
+	auto Scatter = [this, &Keep, LimMin, LimMax](const TArray<FString>& Paths, int32 Count, float SMin, float SMax, int32 Seed, float Patch, float Noise, bool bShadow, int32 CullA, int32 CullB, const FVector& RectC = FVector::ZeroVector, const FVector& RectS = FVector::ZeroVector)
 	{
 		AKPMeadowActor* A = GetWorld()->SpawnActor<AKPMeadowActor>(AKPMeadowActor::StaticClass(), GetActorTransform().TransformPosition(MapOrigin), FRotator::ZeroRotator);
 		if (!A) { return; }
@@ -2090,6 +2185,8 @@ void AKPCastleActor::BuildRealmLand()
 		A->Count = Count; A->Inner = 0.f; A->Outer = 46 * MapCell * 1.3f; A->MinScale = SMin; A->MaxScale = SMax;
 		A->Seed = Seed; A->Patchiness = Patch; A->NoiseScale = Noise; A->bShadows = bShadow;
 		A->CullStart = CullA; A->CullEnd = CullB; A->Keepouts = Keep;
+		A->LimitMin = LimMin; A->LimitMax = LimMax;
+		A->RectCenter = RectC; A->RectSize = RectS;
 		A->Rebuild();
 	};
 	const FString SpruceDir = TEXT("/Game/PN_interactiveSpruceForest/Meshes/");
@@ -2105,6 +2202,8 @@ void AKPCastleActor::BuildRealmLand()
 	}
 	Scatter(Grasses, 12000, 2.2f, 3.8f, 12, 0.6f, 900.f, false, 4200, 6500);
 	Scatter({ TEXT("/Game/Models/rock/rock/StaticMeshes/rock.rock") }, 160, 0.7f, 1.9f, 13, 0.99f, 2500.f, true, 0, 0);
+	// сплошной лес на севере, за краем клеток
+	Scatter(Spruces, 2600, 0.4f, 0.75f, 14, 0.f, 3000.f, true, 0, 0, FVector(-Half - 4300.f, -2000.f, 0), FVector(7600.f, 34000.f, 0));
 }
 
 void AKPCastleActor::RebuildRealm()

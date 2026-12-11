@@ -57,6 +57,12 @@ void AKPMeadowActor::Rebuild()
 		{
 			const FVector Local(Rnd.FRandRange(-0.5f, 0.5f) * RectSize.X, Rnd.FRandRange(-0.5f, 0.5f) * RectSize.Y, 0.f);
 			const FVector P = RectCenter + Turn.RotateVector(Local);
+			bool bSkip = false;
+			for (const FVector& K : Keepouts)
+			{
+				if (FVector2D::DistSquared(FVector2D(P.X, P.Y), FVector2D(K.X, K.Y)) < K.Z * K.Z) { bSkip = true; break; }
+			}
+			if (bSkip) { continue; }
 			const float S = Rnd.FRandRange(MinScale, MaxScale);
 			Parts[Rnd.RandRange(0, Parts.Num() - 1)]->AddInstance(FTransform(FRotator(0.f, Rnd.FRandRange(0.f, 360.f), 0.f), FVector(P.X, P.Y, 0.f), FVector(S)));
 		}
@@ -71,6 +77,10 @@ void AKPMeadowActor::Rebuild()
 		const float X = R * FMath::Cos(A);
 		const float Y = R * FMath::Sin(A);
 		if (FMath::Abs(X) < Inner && FMath::Abs(Y) < Inner)
+		{
+			continue;
+		}
+		if (LimitMax.X > LimitMin.X && (X < LimitMin.X || X > LimitMax.X || Y < LimitMin.Y || Y > LimitMax.Y))
 		{
 			continue;
 		}

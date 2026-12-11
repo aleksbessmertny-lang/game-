@@ -25,7 +25,7 @@ COLORS = {
     "plank_a": (0.22, 0.20, 0.17), "plank_b": (0.27, 0.25, 0.22), "plank_c": (0.18, 0.16, 0.14), "thatch": (0.55, 0.42, 0.16),
     "stone": (0.42, 0.40, 0.37), "stone_dark": (0.28, 0.27, 0.25), "wood": (0.35, 0.20, 0.09),
     "roof_red": (0.45, 0.10, 0.06), "roof_dark": (0.18, 0.12, 0.08), "field": (0.55, 0.42, 0.13),
-    "plaster": (0.62, 0.58, 0.50), "flag": (0.60, 0.05, 0.05), "gold": (0.95, 0.65, 0.08),
+    "plaster": (0.62, 0.58, 0.50), "snow": (0.86, 0.88, 0.92), "flag": (0.60, 0.05, 0.05), "gold": (0.95, 0.65, 0.08),
 }
 
 assets = unreal.AssetToolsHelpers.get_asset_tools()
@@ -172,6 +172,43 @@ def ground_material(name, source, tiling, tint=(1, 1, 1), macro=0.0):
     return mat
 
 MATS["grass_photo"] = ground_material("M_Grass", "forrest_ground_01", 40.0, (0.5, 0.64, 0.38), macro=4.0)
+MATS["sand_photo"] = ground_material("M_Sand", "brown_mud_02", 30.0, (2.1, 1.85, 1.35))
+
+def water_material(name):
+    """Вода для карты государства: тёмная, гладкая, с бегущей рябью."""
+    path = f"{MAT_DIR}/{name}"
+    if eal.does_asset_exist(path):
+        eal.delete_asset(path)
+    mat = assets.create_asset(name, MAT_DIR, unreal.Material, unreal.MaterialFactoryNew())
+    colc = mel.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -400, -200)
+    colc.set_editor_property("constant", unreal.LinearColor(0.012, 0.045, 0.075, 1))
+    mel.connect_material_property(colc, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    rough = mel.create_material_expression(mat, unreal.MaterialExpressionConstant, -400, 0)
+    rough.set_editor_property("r", 0.07)
+    mel.connect_material_property(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    uv = mel.create_material_expression(mat, unreal.MaterialExpressionTextureCoordinate, -1100, 300)
+    uv.set_editor_property("u_tiling", 70.0); uv.set_editor_property("v_tiling", 70.0)
+    pan = mel.create_material_expression(mat, unreal.MaterialExpressionPanner, -900, 300)
+    pan.set_editor_property("speed_x", 0.015); pan.set_editor_property("speed_y", 0.006)
+    mel.connect_material_expressions(uv, "", pan, "Coordinate")
+    nor = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -700, 300)
+    nor.set_editor_property("texture", import_texture("brown_mud_02", "nor"))
+    nor.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
+    mel.connect_material_expressions(pan, "", nor, "UVs")
+    flat = mel.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -700, 550)
+    flat.set_editor_property("constant", unreal.LinearColor(0, 0, 1, 1))
+    k = mel.create_material_expression(mat, unreal.MaterialExpressionConstant, -700, 700)
+    k.set_editor_property("r", 0.25)
+    lerp = mel.create_material_expression(mat, unreal.MaterialExpressionLinearInterpolate, -450, 400)
+    mel.connect_material_expressions(flat, "", lerp, "A")
+    mel.connect_material_expressions(nor, "RGB", lerp, "B")
+    mel.connect_material_expressions(k, "", lerp, "Alpha")
+    mel.connect_material_property(lerp, "", unreal.MaterialProperty.MP_NORMAL)
+    mel.recompile_material(mat)
+    eal.save_loaded_asset(mat)
+    return mat
+
+water_material("M_Water")
 MATS["road_photo"] = ground_material("M_Road", "brown_mud_02", 1.0, (0.9, 0.85, 0.8))
 MATS["rye_photo"] = ground_material("M_Rye", "thatch_roof_angled", 6.0, (0.95, 0.8, 0.42))
 MATS["yard_photo"] = ground_material("M_Yard", "brown_mud_02", 7.0, (0.9, 0.85, 0.8))

@@ -72,6 +72,13 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Луг")
 	float NoiseScale = 700.f;
 
+	/** Границы посадки по X и Y (если LimitMax больше LimitMin): за ними ничего не растёт. */
+	UPROPERTY(EditAnywhere, Category = "Луг")
+	FVector2D LimitMin = FVector2D::ZeroVector;
+
+	UPROPERTY(EditAnywhere, Category = "Луг")
+	FVector2D LimitMax = FVector2D::ZeroVector;
+
 	/** Пересадить всё заново по текущим настройкам. */
 	UFUNCTION(BlueprintCallable, CallInEditor, Category = "Meadow")
 	void Rebuild();

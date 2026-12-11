@@ -206,6 +206,10 @@ private:
 	void BuildRealmLand();
 	FVector SitePos(int32 X, int32 Y) const;
 	const FKPSite* FindSite(const FString& Id) const;
+	struct FKPMarch { FVector From; FVector To; float Frac = 0; float Rate = 0; bool bScout = false; TArray<TWeakObjectPtr<UStaticMeshComponent>> Bodies; };
+	TArray<FKPMarch> Squads;
+	FTimerHandle MarchTimer;
+	void MarchTick();
 	void FetchReplay(const FString& BattleId);
 	void StartReplay(const TSharedPtr<class FJsonObject>& Replay);
 	void BattleTick();

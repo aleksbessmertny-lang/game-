@@ -861,7 +861,11 @@ void AKPCastleActor::BeginPlay()
 							.ContentPadding(FMargin(18, 8))
 							.OnClicked_Lambda([Weak = TWeakObjectPtr<AKPCastleActor>(this)]()
 							{
-								if (Weak.IsValid() && !Weak->LastBattleId.IsEmpty()) { Weak->FetchReplay(Weak->LastBattleId); }
+								if (Weak.IsValid() && !Weak->LastBattleId.IsEmpty())
+								{
+									if (Weak->bMapMode) { Weak->ToggleMap(); } // бой показывается на земле замка
+									Weak->FetchReplay(Weak->LastBattleId);
+								}
 								return FReply::Handled();
 							})
 							[
@@ -1023,6 +1027,30 @@ void AKPCastleActor::BeginPlay()
 				}
 			}
 		}), 16.f, false);
+	}
+	if (FParse::Param(FCommandLine::Get(), TEXT("KPTestMarch")))
+	{
+		// раз в 6 с: если дома есть воины, шлём их на самый слабый лагерь; иначе разведка
+		FTimerHandle T;
+		TWeakObjectPtr<AKPCastleActor> W(this);
+		GetWorldTimerManager().SetTimer(T, FTimerDelegate::CreateLambda([W]()
+		{
+			if (!W.IsValid() || !W->bMapMode || W->Squads.Num() > 0) { return; }
+			const bool bFar = FParse::Param(FCommandLine::Get(), TEXT("KPFar"));
+			const FKPSite* Best = nullptr;
+			for (const FKPSite& Site : W->Sites) { if (Site.Kind == TEXT("camp") && (!Best || (bFar ? Site.Travel > Best->Travel : Site.Power < Best->Power))) { Best = &Site; } }
+			if (!Best) { return; }
+			double Men = 0;
+			if (W->HomeArmy.IsValid()) { W->HomeArmy->TryGetNumberField(TEXT("spearman"), Men); }
+			W->SelectedSite = Best->Id;
+			W->Focus = bFar ? W->Focus : (W->SitePos(Best->X, Best->Y) + W->Focus) / 2;
+			if (bFar) { W->Zoom = 2600.f; }
+			W->UpdateCamera();
+			W->RebuildRealm();
+			W->RefreshPanel();
+			UE_LOG(LogKP, Display, TEXT("KP_ORDER %s %s"), Men > 0 ? TEXT("march") : TEXT("scout"), *Best->Id);
+			W->SendOrder(Men > 0 ? TEXT("march") : TEXT("scout"), FString());
+		}), 6.f, true, 12.f);
 	}
 	if (FParse::Param(FCommandLine::Get(), TEXT("KPTestTrial")))
 	{
@@ -1551,7 +1579,7 @@ void AKPCastleActor::ApplyCastle(const TSharedPtr<FJsonObject>& Castle)
 	if (!NewestId.IsEmpty() && NewestId != LastBattleId)
 	{
 		LastBattleId = NewestId;
-		if (bBattlesSeen) { FetchReplay(NewestId); } // новый бой случился при нас: показываем
+		if (bBattlesSeen && !bMapMode) { FetchReplay(NewestId); } // новый бой случился при нас: показываем (на карте не отвлекаем)
 	}
 	bBattlesSeen = true;
 	if (!LastBattleLine.IsEmpty()) { Text += TEXT("\n") + LastBattleLine; }
@@ -2012,6 +2040,9 @@ void AKPCastleActor::ApplyRealm(const TSharedPtr<FJsonObject>& Realm)
 	}
 	// походы и последнее донесение — в верхнюю надпись
 	RealmLine.Reset();
+	for (FKPMarch& M : Squads) { for (TWeakObjectPtr<UStaticMeshComponent>& B : M.Bodies) { if (B.IsValid()) { B->DestroyComponent(); } } }
+	Squads.Reset();
+	const FKPSite* Home = Sites.FindByPredicate([](const FKPSite& S) { return S.bMine; });
 	const TArray<TSharedPtr<FJsonValue>>* Marches = nullptr;
 	if (Realm->TryGetArrayField(TEXT("marches"), Marches) && Marches->Num() > 0)
 	{
@@ -2022,6 +2053,37 @@ void AKPCastleActor::ApplyRealm(const TSharedPtr<FJsonObject>& Realm)
 			if (!V->TryGetObject(O)) { continue; }
 			FString Phase; double Left = 0;
 			(*O)->TryGetStringField(TEXT("phase"), Phase); (*O)->TryGetNumberField(TEXT("secondsLeft"), Left);
+			FString Target, Kind; double Total = 1;
+			(*O)->TryGetStringField(TEXT("target"), Target); (*O)->TryGetStringField(TEXT("kind"), Kind); (*O)->TryGetNumberField(TEXT("totalSeconds"), Total);
+			const FKPSite* Goal = FindSite(Target);
+			if (Home && Goal)
+			{
+				// отряд на карте: идёт от замка к цели, стоит у цели или возвращается
+				FKPMarch M;
+				M.bScout = Kind == TEXT("scout");
+				const bool bBack = Phase == TEXT("back");
+				M.From = bBack ? SitePos(Goal->X, Goal->Y) : SitePos(Home->X, Home->Y);
+				M.To = bBack ? SitePos(Home->X, Home->Y) : SitePos(Goal->X, Goal->Y);
+				Total = FMath::Max(1.0, Total);
+				M.Frac = Phase == TEXT("work") ? 0.92f : FMath::Clamp(1.f - (float)(Left / Total), 0.f, 1.f);
+				M.Rate = Phase == TEXT("work") ? 0.f : 1.f / (float)Total;
+				const FString SavedOwner = PartOwnerId;
+				PartOwnerId.Reset();
+				PartTag = TEXT("march");
+				const int32 N = M.bScout ? 1 : 4;
+				for (int32 i = 0; i < N; ++i)
+				{
+					UStaticMeshComponent* C = Part(CylMesh, M.From, FVector(70, 70, 170), TEXT("gold"));
+					C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+					M.Bodies.Add(C);
+				}
+				UStaticMeshComponent* Flag = Part(CubeMesh, M.From, FVector(10, 110, 70), M.bScout ? TEXT("plaster") : TEXT("gold"));
+				Flag->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				M.Bodies.Add(Flag);
+				PartTag = NAME_None;
+				PartOwnerId = SavedOwner;
+				Squads.Add(M);
+			}
 			RealmLine += FString::Printf(TEXT(" %s, ещё %d с;"), Phase == TEXT("out") ? TEXT("идёт к цели") : Phase == TEXT("work") ? TEXT("на месте") : TEXT("возвращается"), (int32)Left);
 		}
 	}
@@ -2044,12 +2106,36 @@ void AKPCastleActor::ApplyRealm(const TSharedPtr<FJsonObject>& Realm)
 			RealmLine += FString::Printf(TEXT("%sДонесение: %s"), RealmLine.IsEmpty() ? TEXT("") : TEXT("\n"), *ReportText);
 		}
 	}
+	MarchTick();
+	if (Squads.Num() > 0 && !GetWorldTimerManager().IsTimerActive(MarchTimer))
+	{
+		GetWorldTimerManager().SetTimer(MarchTimer, this, &AKPCastleActor::MarchTick, 0.05f, true);
+	}
 	if (Signature != RealmSignature)
 	{
 		RealmSignature = Signature;
 		if (!bRealmBuilt) { bRealmBuilt = true; BuildRealmLand(); }
 		RebuildRealm();
 		if (bMapMode) { RefreshPanel(); }
+	}
+}
+
+void AKPCastleActor::MarchTick()
+{
+	if (Squads.Num() == 0) { GetWorldTimerManager().ClearTimer(MarchTimer); return; }
+	for (FKPMarch& M : Squads)
+	{
+		M.Frac = FMath::Clamp(M.Frac + M.Rate * 0.05f, 0.f, 1.f);
+		const FVector P = FMath::Lerp(M.From, M.To, M.Frac);
+		const FVector Dir = (M.To - M.From).GetSafeNormal2D();
+		const FVector Side(-Dir.Y, Dir.X, 0);
+		for (int32 i = 0; i < M.Bodies.Num(); ++i)
+		{
+			if (!M.Bodies[i].IsValid()) { continue; }
+			const bool bFlag = i == M.Bodies.Num() - 1;
+			const FVector Off = bFlag ? FVector(0, 0, 260) : Dir * (-(i / 2) * 110.f) + Side * ((i % 2) * 110.f - 55.f) + FVector(0, 0, 85);
+			M.Bodies[i]->SetRelativeLocation(P + Off);
+		}
 	}
 }
 
